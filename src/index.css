@@ -1,0 +1,82 @@
+@import "bootstrap/dist/css/bootstrap.min.css";
+@import "tailwindcss";
+
+:root {
+  --primary-green: #176B45;
+  --secondary-green: #2F8F62;
+  --light-mint: #E8F5EC;
+  --warm-ivory: #F8FAF6;
+  --surface-card: #FFFFFF;
+  --charcoal: #202923;
+  --border-subtle: #E2E9E2;
+  --warm-amber: #D99A24;
+  --muted-crimson: #C84C4C;
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+}
+
+body {
+  background-color: var(--warm-ivory);
+  color: var(--charcoal);
+  margin: 0;
+  padding: 0;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Custom interactive refinements */
+.fw-card-hover {
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+.fw-card-hover:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 10px 25px -5px rgba(23, 107, 69, 0.08), 0 8px 10px -6px rgba(23, 107, 69, 0.04) !important;
+}
+
+.custom-scrollbar::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: #F1F5F0;
+  border-radius: 4px;
+}
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background: #C4D4C7;
+  border-radius: 4px;
+}
+.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #95B39A;
+}
+
+/* Modal animation */
+.fade-in-backdrop {
+  animation: backdropFade 0.2s ease-out;
+}
+@keyframes backdropFade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* Pulse indicator for live redistribution */
+.live-pulse {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #2F8F62;
+  box-shadow: 0 0 0 0 rgba(47, 143, 98, 0.7);
+  animation: pulseGreen 2s infinite;
+}
+@keyframes pulseGreen {
+  0% {
+    transform: scale(0.95);
+    box-shadow: 0 0 0 0 rgba(47, 143, 98, 0.7);
+  }
+  70% {
+    transform: scale(1);
+    box-shadow: 0 0 0 6px rgba(47, 143, 98, 0);
+  }
+  100% {
+    transform: scale(0.95);
+    box-shadow: 0 0 0 0 rgba(47, 143, 98, 0);
+  }
+}

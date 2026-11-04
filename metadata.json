@@ -1,0 +1,6 @@
+{
+  "name": "FoodWise AI - Waste Redistribution Platform",
+  "description": "Smart India Hackathon food waste redistribution network connecting food processing units, verified NGOs, and platform administrators to eliminate edible food waste through predictive demand intelligence and traceable handovers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
