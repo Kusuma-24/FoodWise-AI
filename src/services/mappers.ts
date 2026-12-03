@@ -1,81 +1,11 @@
 import type { FoodRequest, InventoryItem, Listing, Organization } from '../App';
 
 /**
- * Every backend JSON key belongs in this object and nowhere else.
- * Empty strings are unset TODOs. They are not guesses, and they are not read or sent.
- * When server/controllers and server/routes are available, replace each empty
- * string with the exact field name from those files.
+ * All backend field names and enum values live in this file only.
+ * Written against server/controllers/*.mjs and schema.sql.
  */
-export const API_FIELDS = {
-  /** TODO: wrapper key when a list response is not a bare JSON array. */
-  list: '',
-  /** TODO: key that carries a human-readable error string, if the API uses one. */
-  errorMessage: '',
-  organization: {
-    id: '', // TODO
-    name: '', // TODO
-    type: '', // TODO
-    location: '', // TODO
-    status: '', // TODO
-    contactPerson: '', // TODO
-    email: '', // TODO
-    phone: '', // TODO
-    joinedDate: '', // TODO
-    capacity: '', // TODO
-  },
-  inventory: {
-    id: '', // TODO
-    orgId: '', // TODO
-    itemName: '', // TODO
-    category: '', // TODO
-    producedQty: '', // TODO
-    expectedDemand: '', // TODO
-    predictedSurplus: '', // TODO
-    actualSurplus: '', // TODO
-    unit: '', // TODO
-    prepTime: '', // TODO
-    expiryTime: '', // TODO
-    storage: '', // TODO
-    qualityStatus: '', // TODO
-    redistributionStatus: '', // TODO
-    isPublished: '', // TODO
-    notes: '', // TODO
-  },
-  listing: {
-    id: '', // TODO
-    inventoryId: '', // TODO
-    orgId: '', // TODO
-    orgName: '', // TODO
-    itemName: '', // TODO
-    category: '', // TODO
-    totalAvailableQty: '', // TODO
-    remainingQty: '', // TODO
-    unit: '', // TODO
-    expiryTime: '', // TODO
-    storageReq: '', // TODO
-    qualityCertified: '', // TODO
-    pickupLocation: '', // TODO
-    pickupWindow: '', // TODO
-    collectionInstructions: '', // TODO
-    status: '', // TODO
-  },
-  request: {
-    id: '', // TODO
-    listingId: '', // TODO
-    orgId: '', // TODO
-    charityId: '', // TODO
-    charityName: '', // TODO
-    itemName: '', // TODO
-    quantityRequested: '', // TODO
-    unit: '', // TODO
-    submittedAt: '', // TODO
-    requestedPickupTime: '', // TODO
-    status: '', // TODO
-    pickupCode: '', // TODO — display this value; do not generate a code in the UI
-    confirmedByUnit: '', // TODO
-    confirmedByCharity: '', // TODO
-  },
-} as const;
+
+type Raw = Record<string, unknown>;
 
 export interface InventoryDraft {
   orgId: string;
@@ -123,123 +53,96 @@ export interface RequestDraft {
   requestedPickupTime: string;
 }
 
-const ORG_TYPES = ['Processing Unit', 'NGO / Charity'] as const;
-const ORG_STATUSES = ['Verified', 'Pending Verification', 'Suspended'] as const;
-const CATEGORIES = ['Cooked Meals', 'Bakery', 'Dairy', 'Raw Produce'] as const;
-const QUALITY_STATUSES = ['Passed', 'Requires Attention', 'Pending inspection'] as const;
-const REDISTRIBUTION_STATUSES = ['Eligible', 'Ineligible', 'Published'] as const;
-const LISTING_STATUSES = ['Active', 'Completed', 'Expired'] as const;
-const REQUEST_STATUSES = ['Pending', 'Approved', 'Handed Over', 'Collected', 'Rejected', 'Cancelled'] as const;
+/** inventory_id -> kitchen org + unit. Lets listings and requests find their kitchen without backend changes. */
+export type InventoryIndex = Map<string, { orgId: string; unit: string }>;
 
-function asRecord(raw: unknown, label: string): Record<string, unknown> {
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    return raw as Record<string, unknown>;
+const CATEGORIES: readonly InventoryItem['category'][] = ['Cooked Meals', 'Bakery', 'Dairy', 'Raw Produce'];
+const QUALITY: readonly InventoryItem['qualityStatus'][] = ['Passed', 'Requires Attention', 'Pending inspection'];
+
+const ORG_TYPE: Record<string, Organization['type']> = {
+  PROCESSING_UNIT: 'Processing Unit',
+  NGO: 'NGO / Charity',
+};
+const ORG_STATUS: Record<string, Organization['status']> = {
+  PENDING: 'Pending Verification',
+  VERIFIED: 'Verified',
+  SUSPENDED: 'Suspended',
+};
+const LISTING_STATUS: Record<string, Listing['status']> = {
+  ACTIVE: 'Active',
+  COMPLETED: 'Completed',
+  EXPIRED: 'Expired',
+};
+
+const DEFAULT_COLLECTION_NOTE = 'Present your pickup code to kitchen security on arrival.';
+
+const str = (v: unknown): string => (v == null ? '' : String(v));
+const num = (v: unknown): number => {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+};
+const bool = (v: unknown): boolean => v === true || v === 1 || v === '1';
+
+function rec(raw: unknown, label: string): Raw {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw as Raw;
+  throw new Error(`Unexpected ${label} data received from the server.`);
+}
+
+function pick<T extends string>(map: Record<string, T>, value: unknown, label: string): T {
+  const key = str(value);
+  const mapped = map[key];
+  if (!mapped) throw new Error(`Unexpected ${label} "${key}" received from the server.`);
+  return mapped;
+}
+
+/** DB DATETIME -> value for <input type="datetime-local"> (YYYY-MM-DDTHH:mm). */
+function toLocalInput(v: unknown): string {
+  if (v == null || v === '') return '';
+  const s = String(v);
+  if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(s) && !/(Z|[+-]\d{2}:?\d{2})$/.test(s)) {
+    return s.slice(0, 16).replace(' ', 'T');
   }
-  throw new Error(`TODO: expected an object for ${label}. Map the response in src/services/mappers.ts.`);
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) return s;
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-function todoField(label: string): Error {
-  return new Error(
-    `TODO: backend field for ${label} is unknown. Set it in src/services/mappers.ts. No field name was guessed.`
-  );
+/** Form value -> MySQL DATETIME string, or null when it is not a real date/time. */
+function toDbDateTime(v: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(v)) return null;
+  return `${v.slice(0, 10)} ${v.slice(11, 16)}:00`;
 }
 
-function readRaw(record: Record<string, unknown>, key: string, label: string): unknown {
-  if (!key) throw todoField(label);
-  return record[key];
-}
-
-function readString(record: Record<string, unknown>, key: string, label: string): string {
-  const value = readRaw(record, key, label);
-  if (value == null) return '';
-  return String(value);
-}
-
-function readNumber(record: Record<string, unknown>, key: string, label: string): number {
-  const value = readRaw(record, key, label);
-  if (value == null || value === '') return 0;
-  const numberValue = typeof value === 'number' ? value : Number(value);
-  if (Number.isNaN(numberValue)) {
-    throw new Error(`TODO: ${label} was not a number. Confirm the backend value in src/services/mappers.ts.`);
-  }
-  return numberValue;
-}
-
-function readBoolean(record: Record<string, unknown>, key: string, label: string): boolean {
-  const value = readRaw(record, key, label);
-  if (typeof value === 'boolean') return value;
-  if (value == null) return false;
-  throw new Error(`TODO: ${label} was not a boolean. Confirm the backend value in src/services/mappers.ts.`);
-}
-
-function readEnum<T extends string>(
-  record: Record<string, unknown>,
-  key: string,
-  label: string,
-  allowed: readonly T[]
-): T {
-  const value = readString(record, key, label);
-  if ((allowed as readonly string[]).includes(value)) return value as T;
-  throw new Error(
-    `TODO: backend value "${value}" for ${label} does not match the frontend options (${allowed.join(', ')}). Map it in src/services/mappers.ts.`
-  );
-}
-
-export function readList(payload: unknown, resource: string): unknown[] {
+function readList(payload: unknown, resource: string): unknown[] {
   if (Array.isArray(payload)) return payload;
-  if (payload && typeof payload === 'object') {
-    const wrapperKey = API_FIELDS.list;
-    if (!wrapperKey) {
-      throw new Error(
-        `TODO: GET /api/${resource} did not return a bare array. Set API_FIELDS.list in src/services/mappers.ts to the response wrapper key. No wrapper name was guessed.`
-      );
-    }
-    const wrapped = (payload as Record<string, unknown>)[wrapperKey];
-    if (Array.isArray(wrapped)) return wrapped;
-    throw new Error(`TODO: API_FIELDS.list ("${wrapperKey}") was not an array on the ${resource} response.`);
-  }
-  throw new Error(`TODO: unexpected ${resource} response shape. Map it in src/services/mappers.ts.`);
+  throw new Error(`Unexpected ${resource} response from the server.`);
 }
 
 export function readErrorMessage(payload: unknown, status: number): string {
   if (typeof payload === 'string' && payload.trim()) return payload.trim();
-  const key = API_FIELDS.errorMessage;
-  if (key && payload && typeof payload === 'object') {
-    const value = (payload as Record<string, unknown>)[key];
-    if (typeof value === 'string' && value.trim()) return value.trim();
+  if (payload && typeof payload === 'object') {
+    const message = (payload as Raw).message;
+    if (typeof message === 'string' && message.trim()) return message.trim();
   }
   return `Request failed (${status})`;
 }
 
-function buildBody(entries: Array<[string, unknown, string]>): Record<string, unknown> {
-  const missing = entries.filter(([key]) => !key).map(([, , label]) => label);
-  if (missing.length > 0) {
-    throw new Error(
-      `TODO: backend field names are unknown for: ${missing.join(', ')}. Set them in src/services/mappers.ts. The request was not sent.`
-    );
-  }
-  const body: Record<string, unknown> = {};
-  for (const [key, value] of entries) {
-    body[key] = value;
-  }
-  return body;
-}
+/* ------------------------------ organizations ------------------------------ */
 
 export function mapOrganization(raw: unknown): Organization {
-  const record = asRecord(raw, 'organization');
-  const phone = readString(record, API_FIELDS.organization.phone, 'organization.phone');
-  const capacity = readString(record, API_FIELDS.organization.capacity, 'organization.capacity');
+  const r = rec(raw, 'organization');
   return {
-    id: readString(record, API_FIELDS.organization.id, 'organization.id'),
-    name: readString(record, API_FIELDS.organization.name, 'organization.name'),
-    type: readEnum(record, API_FIELDS.organization.type, 'organization.type', ORG_TYPES),
-    location: readString(record, API_FIELDS.organization.location, 'organization.location'),
-    status: readEnum(record, API_FIELDS.organization.status, 'organization.status', ORG_STATUSES),
-    contactPerson: readString(record, API_FIELDS.organization.contactPerson, 'organization.contactPerson'),
-    email: readString(record, API_FIELDS.organization.email, 'organization.email'),
-    phone: phone || undefined,
-    joinedDate: readString(record, API_FIELDS.organization.joinedDate, 'organization.joinedDate'),
-    capacity: capacity || undefined,
+    id: str(r.organization_id),
+    name: str(r.name),
+    type: pick(ORG_TYPE, r.type, 'organization type'),
+    location: str(r.location),
+    status: pick(ORG_STATUS, r.status, 'organization status'),
+    contactPerson: str(r.contact_person),
+    email: str(r.email),
+    phone: str(r.phone) || undefined,
+    joinedDate: str(r.joined_at).slice(0, 10),
+    capacity: undefined,
   };
 }
 
@@ -248,159 +151,189 @@ export function mapOrganizationList(payload: unknown): Organization[] {
 }
 
 export function toOrganizationBody(org: Omit<Organization, 'id'>): Record<string, unknown> {
-  return buildBody([
-    [API_FIELDS.organization.name, org.name, 'organization.name'],
-    [API_FIELDS.organization.type, org.type, 'organization.type'],
-    [API_FIELDS.organization.location, org.location, 'organization.location'],
-    [API_FIELDS.organization.status, org.status, 'organization.status'],
-    [API_FIELDS.organization.contactPerson, org.contactPerson, 'organization.contactPerson'],
-    [API_FIELDS.organization.email, org.email, 'organization.email'],
-    [API_FIELDS.organization.phone, org.phone ?? '', 'organization.phone'],
-    [API_FIELDS.organization.joinedDate, org.joinedDate, 'organization.joinedDate'],
-    [API_FIELDS.organization.capacity, org.capacity ?? '', 'organization.capacity'],
-  ]);
+  const type = org.type === 'Processing Unit' ? 'PROCESSING_UNIT' : 'NGO';
+  return {
+    name: org.name,
+    type,
+    location: org.location,
+    contact_person: org.contactPerson,
+    email: org.email,
+    phone: org.phone ?? '',
+  };
 }
 
 export function toOrganizationStatusBody(status: Organization['status']): Record<string, unknown> {
-  // TODO: confirm the status strings the backend accepts. The frontend status is forwarded once the key is set.
-  return buildBody([[API_FIELDS.organization.status, status, 'organization.status']]);
+  if (status === 'Verified') return { status: 'VERIFIED' };
+  if (status === 'Suspended') return { status: 'SUSPENDED' };
+  throw new Error('The backend can only set an organization to Verified or Suspended.');
 }
 
-export function mapInventory(raw: unknown): InventoryItem {
-  const record = asRecord(raw, 'inventory');
+/* -------------------------------- inventory -------------------------------- */
+
+export function buildInventoryIndex(payload: unknown): InventoryIndex {
+  const index: InventoryIndex = new Map();
+  for (const item of readList(payload, 'inventory')) {
+    const r = rec(item, 'inventory');
+    index.set(str(r.inventory_id), { orgId: str(r.organization_id), unit: str(r.unit) });
+  }
+  return index;
+}
+
+/** The inventory API has no "published" flag, so it is derived from active listings. */
+export function buildPublishedIds(listingsPayload: unknown): Set<string> {
+  const ids = new Set<string>();
+  for (const item of readList(listingsPayload, 'listings')) {
+    ids.add(str(rec(item, 'listing').inventory_id));
+  }
+  return ids;
+}
+
+export function mapInventory(raw: unknown, publishedIds: Set<string>): InventoryItem {
+  const r = rec(raw, 'inventory');
+  const id = str(r.inventory_id);
+  const category = CATEGORIES.find(c => c === r.category) ?? 'Cooked Meals';
+  const qualityStatus = QUALITY.find(q => q === r.quality_status) ?? 'Pending inspection';
+  const isPublished = publishedIds.has(id);
+  const predictedSurplus = num(r.predicted_surplus);
   return {
-    id: readString(record, API_FIELDS.inventory.id, 'inventory.id'),
-    orgId: readString(record, API_FIELDS.inventory.orgId, 'inventory.orgId'),
-    itemName: readString(record, API_FIELDS.inventory.itemName, 'inventory.itemName'),
-    category: readEnum(record, API_FIELDS.inventory.category, 'inventory.category', CATEGORIES),
-    producedQty: readNumber(record, API_FIELDS.inventory.producedQty, 'inventory.producedQty'),
-    expectedDemand: readNumber(record, API_FIELDS.inventory.expectedDemand, 'inventory.expectedDemand'),
-    predictedSurplus: readNumber(record, API_FIELDS.inventory.predictedSurplus, 'inventory.predictedSurplus'),
-    actualSurplus: readNumber(record, API_FIELDS.inventory.actualSurplus, 'inventory.actualSurplus'),
-    unit: readString(record, API_FIELDS.inventory.unit, 'inventory.unit'),
-    prepTime: readString(record, API_FIELDS.inventory.prepTime, 'inventory.prepTime'),
-    expiryTime: readString(record, API_FIELDS.inventory.expiryTime, 'inventory.expiryTime'),
-    storage: readString(record, API_FIELDS.inventory.storage, 'inventory.storage'),
-    qualityStatus: readEnum(record, API_FIELDS.inventory.qualityStatus, 'inventory.qualityStatus', QUALITY_STATUSES),
-    redistributionStatus: readEnum(
-      record,
-      API_FIELDS.inventory.redistributionStatus,
-      'inventory.redistributionStatus',
-      REDISTRIBUTION_STATUSES
-    ),
-    isPublished: readBoolean(record, API_FIELDS.inventory.isPublished, 'inventory.isPublished'),
-    notes: readString(record, API_FIELDS.inventory.notes, 'inventory.notes'),
+    id,
+    orgId: str(r.organization_id),
+    itemName: str(r.item_name),
+    category,
+    producedQty: num(r.produced_qty),
+    expectedDemand: num(r.expected_demand),
+    predictedSurplus,
+    // The backend does not store actual surplus yet; fall back to the predicted value.
+    actualSurplus: r.actual_surplus == null ? predictedSurplus : num(r.actual_surplus),
+    unit: str(r.unit),
+    prepTime: toLocalInput(r.prep_time),
+    expiryTime: toLocalInput(r.expiry_time),
+    storage: str(r.storage),
+    qualityStatus,
+    redistributionStatus: isPublished ? 'Published' : qualityStatus === 'Passed' ? 'Eligible' : 'Ineligible',
+    isPublished,
+    notes: str(r.notes),
   };
 }
 
-export function mapInventoryList(payload: unknown): InventoryItem[] {
-  return readList(payload, 'inventory').map(mapInventory);
+export function mapInventoryList(payload: unknown, listingsPayload: unknown): InventoryItem[] {
+  const published = buildPublishedIds(listingsPayload);
+  return readList(payload, 'inventory').map(item => mapInventory(item, published));
 }
 
 export function toInventoryBody(draft: InventoryDraft): Record<string, unknown> {
-  return buildBody([
-    [API_FIELDS.inventory.orgId, draft.orgId, 'inventory.orgId'],
-    [API_FIELDS.inventory.itemName, draft.itemName, 'inventory.itemName'],
-    [API_FIELDS.inventory.category, draft.category, 'inventory.category'],
-    [API_FIELDS.inventory.producedQty, draft.producedQty, 'inventory.producedQty'],
-    [API_FIELDS.inventory.expectedDemand, draft.expectedDemand, 'inventory.expectedDemand'],
-    [API_FIELDS.inventory.predictedSurplus, draft.predictedSurplus, 'inventory.predictedSurplus'],
-    [API_FIELDS.inventory.actualSurplus, draft.actualSurplus, 'inventory.actualSurplus'],
-    [API_FIELDS.inventory.unit, draft.unit, 'inventory.unit'],
-    [API_FIELDS.inventory.prepTime, draft.prepTime, 'inventory.prepTime'],
-    [API_FIELDS.inventory.expiryTime, draft.expiryTime, 'inventory.expiryTime'],
-    [API_FIELDS.inventory.storage, draft.storage, 'inventory.storage'],
-    [API_FIELDS.inventory.qualityStatus, draft.qualityStatus, 'inventory.qualityStatus'],
-    [API_FIELDS.inventory.notes, draft.notes, 'inventory.notes'],
-  ]);
-}
-
-export function mapListing(raw: unknown): Listing {
-  const record = asRecord(raw, 'listing');
   return {
-    id: readString(record, API_FIELDS.listing.id, 'listing.id'),
-    inventoryId: readString(record, API_FIELDS.listing.inventoryId, 'listing.inventoryId'),
-    orgId: readString(record, API_FIELDS.listing.orgId, 'listing.orgId'),
-    orgName: readString(record, API_FIELDS.listing.orgName, 'listing.orgName'),
-    itemName: readString(record, API_FIELDS.listing.itemName, 'listing.itemName'),
-    category: readEnum(record, API_FIELDS.listing.category, 'listing.category', CATEGORIES),
-    totalAvailableQty: readNumber(record, API_FIELDS.listing.totalAvailableQty, 'listing.totalAvailableQty'),
-    remainingQty: readNumber(record, API_FIELDS.listing.remainingQty, 'listing.remainingQty'),
-    unit: readString(record, API_FIELDS.listing.unit, 'listing.unit'),
-    expiryTime: readString(record, API_FIELDS.listing.expiryTime, 'listing.expiryTime'),
-    storageReq: readString(record, API_FIELDS.listing.storageReq, 'listing.storageReq'),
-    qualityCertified: readBoolean(record, API_FIELDS.listing.qualityCertified, 'listing.qualityCertified'),
-    pickupLocation: readString(record, API_FIELDS.listing.pickupLocation, 'listing.pickupLocation'),
-    pickupWindow: readString(record, API_FIELDS.listing.pickupWindow, 'listing.pickupWindow'),
-    collectionInstructions: readString(record, API_FIELDS.listing.collectionInstructions, 'listing.collectionInstructions'),
-    status: readEnum(record, API_FIELDS.listing.status, 'listing.status', LISTING_STATUSES),
+    organization_id: Number(draft.orgId),
+    item_name: draft.itemName,
+    category: draft.category,
+    produced_qty: draft.producedQty,
+    expected_demand: draft.expectedDemand,
+    unit: draft.unit,
+    prep_time: toDbDateTime(draft.prepTime),
+    expiry_time: toDbDateTime(draft.expiryTime),
+    storage: draft.storage,
+    quality_status: draft.qualityStatus,
+    notes: draft.notes,
   };
 }
 
-export function mapListingList(payload: unknown): Listing[] {
-  return readList(payload, 'listings').map(mapListing);
+/* -------------------------------- listings --------------------------------- */
+
+export function mapListing(raw: unknown, index: InventoryIndex): Listing {
+  const r = rec(raw, 'listing');
+  const inventoryId = str(r.inventory_id);
+  const category = CATEGORIES.find(c => c === r.category) ?? 'Cooked Meals';
+  return {
+    id: str(r.listing_id),
+    inventoryId,
+    orgId: index.get(inventoryId)?.orgId ?? '',
+    orgName: str(r.organization_name),
+    itemName: str(r.item_name),
+    category,
+    totalAvailableQty: num(r.total_qty),
+    remainingQty: num(r.available_qty),
+    unit: str(r.unit),
+    expiryTime: toLocalInput(r.expiry_time),
+    storageReq: str(r.storage_requirement),
+    qualityCertified: true,
+    pickupLocation: str(r.pickup_location),
+    pickupWindow: str(r.pickup_window),
+    collectionInstructions: DEFAULT_COLLECTION_NOTE,
+    status: pick(LISTING_STATUS, r.status, 'listing status'),
+  };
+}
+
+export function mapListingList(payload: unknown, inventoryPayload: unknown): Listing[] {
+  const index = buildInventoryIndex(inventoryPayload);
+  return readList(payload, 'listings').map(item => mapListing(item, index));
 }
 
 export function toListingBody(draft: ListingDraft): Record<string, unknown> {
-  return buildBody([
-    [API_FIELDS.listing.inventoryId, draft.inventoryId, 'listing.inventoryId'],
-    [API_FIELDS.listing.orgId, draft.orgId, 'listing.orgId'],
-    [API_FIELDS.listing.orgName, draft.orgName, 'listing.orgName'],
-    [API_FIELDS.listing.itemName, draft.itemName, 'listing.itemName'],
-    [API_FIELDS.listing.category, draft.category, 'listing.category'],
-    [API_FIELDS.listing.totalAvailableQty, draft.totalAvailableQty, 'listing.totalAvailableQty'],
-    [API_FIELDS.listing.remainingQty, draft.remainingQty, 'listing.remainingQty'],
-    [API_FIELDS.listing.unit, draft.unit, 'listing.unit'],
-    [API_FIELDS.listing.expiryTime, draft.expiryTime, 'listing.expiryTime'],
-    [API_FIELDS.listing.storageReq, draft.storageReq, 'listing.storageReq'],
-    [API_FIELDS.listing.qualityCertified, draft.qualityCertified, 'listing.qualityCertified'],
-    [API_FIELDS.listing.pickupLocation, draft.pickupLocation, 'listing.pickupLocation'],
-    [API_FIELDS.listing.pickupWindow, draft.pickupWindow, 'listing.pickupWindow'],
-    [API_FIELDS.listing.collectionInstructions, draft.collectionInstructions, 'listing.collectionInstructions'],
-    [API_FIELDS.listing.status, draft.status, 'listing.status'],
-  ]);
-}
-
-export function mapRequest(raw: unknown): FoodRequest {
-  const record = asRecord(raw, 'request');
-  const pickupCode = readString(record, API_FIELDS.request.pickupCode, 'request.pickupCode');
   return {
-    id: readString(record, API_FIELDS.request.id, 'request.id'),
-    listingId: readString(record, API_FIELDS.request.listingId, 'request.listingId'),
-    orgId: readString(record, API_FIELDS.request.orgId, 'request.orgId'),
-    charityId: readString(record, API_FIELDS.request.charityId, 'request.charityId'),
-    charityName: readString(record, API_FIELDS.request.charityName, 'request.charityName'),
-    itemName: readString(record, API_FIELDS.request.itemName, 'request.itemName'),
-    quantityRequested: readNumber(record, API_FIELDS.request.quantityRequested, 'request.quantityRequested'),
-    unit: readString(record, API_FIELDS.request.unit, 'request.unit'),
-    submittedAt: readString(record, API_FIELDS.request.submittedAt, 'request.submittedAt'),
-    requestedPickupTime: readString(record, API_FIELDS.request.requestedPickupTime, 'request.requestedPickupTime'),
-    status: readEnum(record, API_FIELDS.request.status, 'request.status', REQUEST_STATUSES),
-    pickupCode: pickupCode || null,
-    confirmedByUnit: readBoolean(record, API_FIELDS.request.confirmedByUnit, 'request.confirmedByUnit'),
-    confirmedByCharity: readBoolean(record, API_FIELDS.request.confirmedByCharity, 'request.confirmedByCharity'),
+    inventory_id: Number(draft.inventoryId),
+    total_qty: draft.totalAvailableQty,
+    unit: draft.unit,
+    expiry_time: toDbDateTime(draft.expiryTime),
+    storage_requirement: draft.storageReq,
+    pickup_location: draft.pickupLocation,
+    pickup_window: draft.pickupWindow,
   };
 }
 
-export function mapRequestList(payload: unknown): FoodRequest[] {
-  return readList(payload, 'requests').map(mapRequest);
+/* -------------------------------- requests --------------------------------- */
+
+function mapRequestStatus(r: Raw): FoodRequest['status'] {
+  switch (str(r.status)) {
+    case 'PENDING':
+      return 'Pending';
+    case 'REJECTED':
+      return 'Rejected';
+    case 'COLLECTED':
+      return 'Collected';
+    case 'APPROVED':
+      // Kitchen confirmed handover but the NGO has not confirmed receipt yet.
+      return bool(r.confirmed_by_unit) && !bool(r.confirmed_by_charity) ? 'Handed Over' : 'Approved';
+    default:
+      throw new Error(`Unexpected request status "${str(r.status)}" received from the server.`);
+  }
+}
+
+export function mapRequest(raw: unknown, index: InventoryIndex): FoodRequest {
+  const r = rec(raw, 'request');
+  const inv = index.get(str(r.inventory_id));
+  return {
+    id: str(r.request_id),
+    listingId: str(r.listing_id),
+    orgId: inv?.orgId ?? '',
+    charityId: str(r.charity_org_id),
+    charityName: str(r.ngo_name),
+    itemName: str(r.item_name),
+    quantityRequested: num(r.quantity_requested),
+    unit: inv?.unit ?? '',
+    submittedAt: str(r.created_at),
+    requestedPickupTime: toLocalInput(r.pickup_time),
+    status: mapRequestStatus(r),
+    // Needs `r.pickup_code` in the SELECT of GET /api/requests (backend change).
+    pickupCode: str(r.pickup_code) || null,
+    confirmedByUnit: bool(r.confirmed_by_unit),
+    confirmedByCharity: bool(r.confirmed_by_charity),
+  };
+}
+
+export function mapRequestList(payload: unknown, inventoryPayload: unknown): FoodRequest[] {
+  const index = buildInventoryIndex(inventoryPayload);
+  return readList(payload, 'requests').map(item => mapRequest(item, index));
 }
 
 export function toRequestBody(draft: RequestDraft): Record<string, unknown> {
-  return buildBody([
-    [API_FIELDS.request.listingId, draft.listingId, 'request.listingId'],
-    [API_FIELDS.request.orgId, draft.orgId, 'request.orgId'],
-    [API_FIELDS.request.charityId, draft.charityId, 'request.charityId'],
-    [API_FIELDS.request.charityName, draft.charityName, 'request.charityName'],
-    [API_FIELDS.request.itemName, draft.itemName, 'request.itemName'],
-    [API_FIELDS.request.quantityRequested, draft.quantityRequested, 'request.quantityRequested'],
-    [API_FIELDS.request.unit, draft.unit, 'request.unit'],
-    [API_FIELDS.request.submittedAt, draft.submittedAt, 'request.submittedAt'],
-    [API_FIELDS.request.requestedPickupTime, draft.requestedPickupTime, 'request.requestedPickupTime'],
-  ]);
+  return {
+    listing_id: Number(draft.listingId),
+    charity_org_id: Number(draft.charityId),
+    quantity_requested: draft.quantityRequested,
+    pickup_time: toDbDateTime(draft.requestedPickupTime),
+  };
 }
 
 export function toRequestStatusBody(status: 'Approved' | 'Rejected'): Record<string, unknown> {
-  // TODO: confirm the status strings the backend accepts. The frontend status is forwarded once the key is set.
-  return buildBody([[API_FIELDS.request.status, status, 'request.status']]);
+  return { status: status === 'Approved' ? 'APPROVED' : 'REJECTED' };
 }

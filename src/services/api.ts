@@ -85,7 +85,8 @@ export async function updateOrganizationStatus(id: string, status: Organization[
 }
 
 export async function getInventory(): Promise<InventoryItem[]> {
-  return mapInventoryList(await request('/api/inventory'));
+  const [inventory, listings] = await Promise.all([request('/api/inventory'), request('/api/listings')]);
+  return mapInventoryList(inventory, listings);
 }
 
 export async function createInventory(draft: InventoryDraft): Promise<void> {
@@ -96,7 +97,8 @@ export async function createInventory(draft: InventoryDraft): Promise<void> {
 }
 
 export async function getListings(): Promise<Listing[]> {
-  return mapListingList(await request('/api/listings'));
+  const [listings, inventory] = await Promise.all([request('/api/listings'), request('/api/inventory')]);
+  return mapListingList(listings, inventory);
 }
 
 export async function createListing(draft: ListingDraft): Promise<void> {
@@ -107,7 +109,8 @@ export async function createListing(draft: ListingDraft): Promise<void> {
 }
 
 export async function getRequests(): Promise<FoodRequest[]> {
-  return mapRequestList(await request('/api/requests'));
+  const [requests, inventory] = await Promise.all([request('/api/requests'), request('/api/inventory')]);
+  return mapRequestList(requests, inventory);
 }
 
 export async function createRequest(draft: RequestDraft): Promise<void> {
