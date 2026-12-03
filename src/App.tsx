@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import confetti from 'canvas-confetti';
 import {
   ShieldCheck,
@@ -41,6 +41,18 @@ import {
   Truck,
   ExternalLink
 } from 'lucide-react';
+import {
+  createInventory,
+  createListing,
+  createRequest,
+  getErrorMessage,
+  getInventory,
+  getListings,
+  getOrganizations,
+  getRequests,
+  updateOrganizationStatus,
+  updateRequestStatus,
+} from './services/api';
 
 /* ==========================================================================
    THEME STYLING CONSTANTS (Fresh Green + Warm Ivory)
@@ -377,6 +389,12 @@ const INITIAL_LOGS: ActivityLog[] = [
 /* ==========================================================================
    ROOT COMPONENT & PERSISTED STATE
    ========================================================================== */
+function ResourceNotice({ loading, error }: { loading: boolean; error: string | null }) {
+  if (loading) return <div className="alert alert-light py-2">Loading organizations, inventory, listings, and requests…</div>;
+  if (error) return <div className="alert alert-danger py-2">{error}</div>;
+  return null;
+}
+
 export default function App() {
   const [currentUserRole, setCurrentUserRole] = useState<'LANDING' | 'UNIT' | 'NGO' | 'ADMIN' | 'UNVERIFIED_NGO'>(() => {
     return (localStorage.getItem('foodwise_role') as any) || 'LANDING';
@@ -386,25 +404,12 @@ export default function App() {
   const [showCopilot, setShowCopilot] = useState<boolean>(false);
   const [showQrModal, setShowQrModal] = useState<FoodRequest | null>(null);
 
-  const [organizations, setOrganizations] = useState<Organization[]>(() => {
-    const saved = localStorage.getItem('foodwise_orgs');
-    return saved ? JSON.parse(saved) : INITIAL_ORGS;
-  });
-
-  const [inventory, setInventory] = useState<InventoryItem[]>(() => {
-    const saved = localStorage.getItem('foodwise_inventory');
-    return saved ? JSON.parse(saved) : INITIAL_INVENTORY;
-  });
-
-  const [listings, setListings] = useState<Listing[]>(() => {
-    const saved = localStorage.getItem('foodwise_listings');
-    return saved ? JSON.parse(saved) : INITIAL_LISTINGS;
-  });
-
-  const [requests, setRequests] = useState<FoodRequest[]>(() => {
-    const saved = localStorage.getItem('foodwise_requests');
-    return saved ? JSON.parse(saved) : INITIAL_REQUESTS;
-  });
+  const [organizations, setOrganizations] = useState<Organization[]>([]);
+  const [inventory, setInventory] = useState<InventoryItem[]>([]);
+  const [listings, setListings] = useState<Listing[]>([]);
+  const [requests, setRequests] = useState<FoodRequest[]>([]);
+  const [dataLoading, setDataLoading] = useState(false);
+  const [dataError, setDataError] = useState<string | null>(null);
 
   const [activityLogs, setActivityLogs] = useState<ActivityLog[]>(() => {
     const saved = localStorage.getItem('foodwise_logs');
@@ -417,26 +422,45 @@ export default function App() {
     { id: 3, text: 'Sunrise Hope Foundation registration pending document review', time: '3h ago', unread: false }
   ]);
 
-  // Sync to LocalStorage
+  // Role and local-only logs stay on this device. API records are not cached here.
   useEffect(() => {
     localStorage.setItem('foodwise_role', currentUserRole);
-    localStorage.setItem('foodwise_orgs', JSON.stringify(organizations));
-    localStorage.setItem('foodwise_inventory', JSON.stringify(inventory));
-    localStorage.setItem('foodwise_listings', JSON.stringify(listings));
-    localStorage.setItem('foodwise_requests', JSON.stringify(requests));
     localStorage.setItem('foodwise_logs', JSON.stringify(activityLogs));
-  }, [currentUserRole, organizations, inventory, listings, requests, activityLogs]);
+  }, [currentUserRole, activityLogs]);
 
-  // Reset demo data helper
+  const loadApiData = useCallback(async (): Promise<boolean> => {
+    setDataLoading(true);
+    setDataError(null);
+    try {
+      const [orgs, inventoryItems, listingItems, requestItems] = await Promise.all([
+        getOrganizations(),
+        getInventory(),
+        getListings(),
+        getRequests(),
+      ]);
+      setOrganizations(orgs);
+      setInventory(inventoryItems);
+      setListings(listingItems);
+      setRequests(requestItems);
+      return true;
+    } catch (error) {
+      setDataError(getErrorMessage(error));
+      return false;
+    } finally {
+      setDataLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (currentUserRole === 'LANDING') return;
+    void loadApiData();
+  }, [currentUserRole, loadApiData]);
+
+  const showEmpty = !dataLoading && !dataError;
+
   const handleResetData = () => {
-    if (window.confirm('Reset all demo records back to the clean initial SIH 2026 showcase dataset?')) {
-      localStorage.clear();
-      setOrganizations(INITIAL_ORGS);
-      setInventory(INITIAL_INVENTORY);
-      setListings(INITIAL_LISTINGS);
-      setRequests(INITIAL_REQUESTS);
-      setActivityLogs(INITIAL_LOGS);
-      alert('FoodWise AI mock database has been reloaded!');
+    if (window.confirm('Reload organizations, inventory, listings, and requests from the API? Local activity logs stay on this device.')) {
+      void loadApiData();
     }
   };
 
@@ -451,11 +475,15 @@ export default function App() {
     setNotifications(prev => [{ id: Date.now(), text, time: 'Just now', unread: true }, ...prev]);
   };
 
-  // Helper active organization identity
+  // No login yet. Swap this for the authenticated organization when auth arrives.
   const currentOrg = useMemo(() => {
-    if (currentUserRole === 'UNIT') return organizations.find(o => o.id === 'PU-01') || INITIAL_ORGS[0];
-    if (currentUserRole === 'NGO') return organizations.find(o => o.id === 'NGO-01') || INITIAL_ORGS[3];
-    if (currentUserRole === 'UNVERIFIED_NGO') return organizations.find(o => o.id === 'NGO-04') || INITIAL_ORGS[6];
+    if (currentUserRole === 'UNIT') return organizations.find(o => o.type === 'Processing Unit') ?? null;
+    if (currentUserRole === 'NGO') return organizations.find(o => o.type === 'NGO / Charity') ?? null;
+    if (currentUserRole === 'UNVERIFIED_NGO') {
+      return organizations.find(o => o.type === 'NGO / Charity' && o.status !== 'Verified')
+        ?? organizations.find(o => o.type === 'NGO / Charity')
+        ?? null;
+    }
     if (currentUserRole === 'ADMIN') return { name: 'FoodWise AI Oversight Authority', type: 'Platform Oversight', id: 'ADMIN-ROOT', location: 'National Coordination Grid', status: 'Verified' } as any;
     return null;
   }, [currentUserRole, organizations]);
@@ -536,7 +564,9 @@ export default function App() {
           onOpenCopilot={() => setShowCopilot(true)}
         >
           {/* ROLE SPECIFIC SCREENS */}
-          {currentUserRole === 'UNIT' && (
+          <ResourceNotice loading={dataLoading} error={dataError} />
+
+          {currentUserRole === 'UNIT' && currentOrg && (
             <ProcessingUnitView
               activeTab={activeTab}
               setActiveTab={setActiveTab}
@@ -544,39 +574,48 @@ export default function App() {
               inventory={inventory}
               setInventory={setInventory}
               listings={listings}
-              setListings={setListings}
               requests={requests}
               setRequests={setRequests}
               addLog={addLog}
               addNotification={addNotification}
               onShowQr={(req) => setShowQrModal(req)}
+              showEmpty={showEmpty}
+              onReload={loadApiData}
             />
           )}
+          {currentUserRole === 'UNIT' && showEmpty && !currentOrg && (
+            <div className="alert alert-warning">No processing unit organization was returned by the API.</div>
+          )}
 
-          {currentUserRole === 'NGO' && (
+          {currentUserRole === 'NGO' && currentOrg && (
             <CharityView
               activeTab={activeTab}
               setActiveTab={setActiveTab}
               org={currentOrg}
               listings={listings}
-              setListings={setListings}
               requests={requests}
               setRequests={setRequests}
               addLog={addLog}
               addNotification={addNotification}
               onShowQr={(req) => setShowQrModal(req)}
+              showEmpty={showEmpty}
+              onReload={loadApiData}
             />
+          )}
+          {currentUserRole === 'NGO' && showEmpty && !currentOrg && (
+            <div className="alert alert-warning">No NGO organization was returned by the API.</div>
           )}
 
           {currentUserRole === 'ADMIN' && (
             <AdminView
               activeTab={activeTab}
               organizations={organizations}
-              setOrganizations={setOrganizations}
               listings={listings}
               requests={requests}
               activityLogs={activityLogs}
               addLog={addLog}
+              showEmpty={showEmpty}
+              onReload={loadApiData}
             />
           )}
         </AppLayout>
@@ -890,29 +929,34 @@ function ProcessingUnitView({
   inventory,
   setInventory,
   listings,
-  setListings,
   requests,
   setRequests,
   addLog,
   addNotification,
-  onShowQr
+  onShowQr,
+  showEmpty,
+  onReload
 }: {
   activeTab: string;
   setActiveTab: (t: string) => void;
-  org: any;
+  org: Organization;
   inventory: InventoryItem[];
   setInventory: React.Dispatch<React.SetStateAction<InventoryItem[]>>;
   listings: Listing[];
-  setListings: React.Dispatch<React.SetStateAction<Listing[]>>;
   requests: FoodRequest[];
   setRequests: React.Dispatch<React.SetStateAction<FoodRequest[]>>;
   addLog: (user: string, action: string) => void;
   addNotification: (text: string) => void;
   onShowQr: (req: FoodRequest) => void;
+  showEmpty: boolean;
+  onReload: () => Promise<boolean>;
 }) {
   const [showAddModal, setShowAddModal] = useState(false);
   const [filterCategory, setFilterCategory] = useState<string>('ALL');
   const [searchTerm, setSearchTerm] = useState<string>('');
+  const [savingInventory, setSavingInventory] = useState(false);
+  const [publishingId, setPublishingId] = useState<string | null>(null);
+  const [requestActionId, setRequestActionId] = useState<string | null>(null);
 
   // Form state
   const [newItem, setNewItem] = useState<{
@@ -953,8 +997,22 @@ function ProcessingUnitView({
     return { todayProduced, totalActualSurplus, publishedSurplus, pendingCharityReqs, completedHandovers, itemsNeedAttention };
   }, [inventory, listings, requests, org.id]);
 
+  const emptyInventoryForm = {
+    itemName: '',
+    category: 'Cooked Meals' as const,
+    producedQty: '',
+    expectedDemand: '',
+    actualSurplus: '',
+    unit: 'kg',
+    prepTime: '',
+    expiryTime: '',
+    storage: 'Insulated hot carriers (>63°C)',
+    qualityStatus: 'Passed' as const,
+    notes: ''
+  };
+
   // Handle inventory addition
-  const handleCreateInventory = (e: React.FormEvent) => {
+  const handleCreateInventory = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newItem.itemName || !newItem.producedQty || !newItem.actualSurplus) {
       alert('Please fill all required quantities and naming fields.');
@@ -967,39 +1025,40 @@ function ProcessingUnitView({
       return;
     }
 
-    const itemObj: InventoryItem = {
-      id: `INV-${Date.now().toString().slice(-4)}`,
-      orgId: org.id,
-      ...newItem,
-      producedQty: produced,
-      expectedDemand: Number(newItem.expectedDemand || 0),
-      predictedSurplus: Math.max(0, produced - Number(newItem.expectedDemand || 0)),
-      actualSurplus: actual,
-      redistributionStatus: newItem.qualityStatus === 'Passed' ? 'Eligible' : 'Ineligible',
-      isPublished: false
-    };
-
-    setInventory(prev => [itemObj, ...prev]);
-    addLog(org.name, `Recorded production batch: ${itemObj.itemName} (${itemObj.actualSurplus} ${itemObj.unit})`);
-    addNotification(`Logged batch: ${itemObj.itemName}`);
-    setShowAddModal(false);
-    setNewItem({
-      itemName: '',
-      category: 'Cooked Meals',
-      producedQty: '',
-      expectedDemand: '',
-      actualSurplus: '',
-      unit: 'kg',
-      prepTime: '',
-      expiryTime: '',
-      storage: 'Insulated hot carriers (>63°C)',
-      qualityStatus: 'Passed',
-      notes: ''
-    });
+    const expectedDemand = Number(newItem.expectedDemand || 0);
+    setSavingInventory(true);
+    try {
+      await createInventory({
+        orgId: org.id,
+        itemName: newItem.itemName,
+        category: newItem.category,
+        producedQty: produced,
+        expectedDemand,
+        predictedSurplus: Math.max(0, produced - expectedDemand),
+        actualSurplus: actual,
+        unit: newItem.unit,
+        prepTime: newItem.prepTime,
+        expiryTime: newItem.expiryTime,
+        storage: newItem.storage,
+        qualityStatus: newItem.qualityStatus,
+        notes: newItem.notes
+      });
+      setShowAddModal(false);
+      setNewItem(emptyInventoryForm);
+      const refreshed = await onReload();
+      if (!refreshed) return;
+      addLog(org.name, `Recorded production batch: ${newItem.itemName} (${actual} ${newItem.unit})`);
+      addNotification(`Logged batch: ${newItem.itemName}`);
+      alert(`Recorded production batch: ${newItem.itemName}`);
+    } catch (error) {
+      alert(getErrorMessage(error));
+    } finally {
+      setSavingInventory(false);
+    }
   };
 
   // Publish eligible item into active listings
-  const handlePublishListing = (item: InventoryItem) => {
+  const handlePublishListing = async (item: InventoryItem) => {
     if (item.qualityStatus !== 'Passed') {
       alert('Food Safety Gate: Only food items with verified "Passed" inspection can be published for charitable pickup.');
       return;
@@ -1009,43 +1068,65 @@ function ProcessingUnitView({
       return;
     }
 
-    const newListing: Listing = {
-      id: `LIST-${Date.now().toString().slice(-4)}`,
-      inventoryId: item.id,
-      orgId: org.id,
-      orgName: org.name,
-      itemName: item.itemName,
-      category: item.category,
-      totalAvailableQty: item.actualSurplus,
-      remainingQty: item.actualSurplus,
-      unit: item.unit,
-      expiryTime: item.expiryTime || 'Within 6 hours',
-      storageReq: item.storage,
-      qualityCertified: true,
-      pickupLocation: 'Main Logistics Dispatch Gate, ' + org.name,
-      pickupWindow: 'Today 18:00 - 21:30',
-      collectionInstructions: 'Present NGO verification credentials and thermal containers upon arrival.',
-      status: 'Active'
-    };
-
-    setListings(prev => [newListing, ...prev]);
-    setInventory(prev => prev.map(inv => inv.id === item.id ? { ...inv, isPublished: true, redistributionStatus: 'Published' } : inv));
-    addLog(org.name, `Published surplus batch to network: ${item.itemName} (${item.actualSurplus} ${item.unit})`);
-    addNotification(`New surplus published: ${item.itemName}`);
-    alert(`Success! "${item.itemName}" is now visible to all verified charities on the network.`);
+    setPublishingId(item.id);
+    try {
+      await createListing({
+        inventoryId: item.id,
+        orgId: org.id,
+        orgName: org.name,
+        itemName: item.itemName,
+        category: item.category,
+        totalAvailableQty: item.actualSurplus,
+        remainingQty: item.actualSurplus,
+        unit: item.unit,
+        expiryTime: item.expiryTime || 'Within 6 hours',
+        storageReq: item.storage,
+        qualityCertified: true,
+        pickupLocation: 'Main Logistics Dispatch Gate, ' + org.name,
+        pickupWindow: 'Today 18:00 - 21:30',
+        collectionInstructions: 'Present NGO verification credentials and thermal containers upon arrival.',
+        status: 'Active'
+      });
+      const refreshed = await onReload();
+      if (!refreshed) return;
+      addLog(org.name, `Published surplus batch to network: ${item.itemName} (${item.actualSurplus} ${item.unit})`);
+      addNotification(`New surplus published: ${item.itemName}`);
+      alert(`Success! "${item.itemName}" is now visible to all verified charities on the network.`);
+    } catch (error) {
+      alert(getErrorMessage(error));
+    } finally {
+      setPublishingId(null);
+    }
   };
 
-  // Request approval logic
-  const handleApproveRequest = (req: FoodRequest) => {
-    const code = `FW-${Math.floor(1000 + Math.random() * 9000)}`;
-    setRequests(prev => prev.map(r => r.id === req.id ? { ...r, status: 'Approved', pickupCode: code } : r));
-    addLog(org.name, `Approved charity request ${req.id} for ${req.quantityRequested} ${req.unit} (Code: ${code})`);
-    addNotification(`Charity request for ${req.itemName} was approved`);
+  // Request approval logic. Pickup codes come back from the API on reload.
+  const handleApproveRequest = async (req: FoodRequest) => {
+    setRequestActionId(req.id);
+    try {
+      await updateRequestStatus(req.id, 'Approved');
+      const refreshed = await onReload();
+      if (!refreshed) return;
+      addLog(org.name, `Approved charity request ${req.id} for ${req.quantityRequested} ${req.unit}`);
+      addNotification(`Charity request for ${req.itemName} was approved`);
+    } catch (error) {
+      alert(getErrorMessage(error));
+    } finally {
+      setRequestActionId(null);
+    }
   };
 
-  const handleRejectRequest = (reqId: string) => {
-    setRequests(prev => prev.map(r => r.id === reqId ? { ...r, status: 'Rejected' } : r));
-    addLog(org.name, `Rejected charity request ${reqId}`);
+  const handleRejectRequest = async (reqId: string) => {
+    setRequestActionId(reqId);
+    try {
+      await updateRequestStatus(reqId, 'Rejected');
+      const refreshed = await onReload();
+      if (!refreshed) return;
+      addLog(org.name, `Rejected charity request ${reqId}`);
+    } catch (error) {
+      alert(getErrorMessage(error));
+    } finally {
+      setRequestActionId(null);
+    }
   };
 
   // Handover confirmation from kitchen side
@@ -1208,6 +1289,11 @@ function ProcessingUnitView({
                 </tr>
               </thead>
               <tbody>
+                {showEmpty && filteredInventory.length === 0 && (
+                  <tr>
+                    <td colSpan={8} className="text-center text-muted py-4">No production batches recorded yet.</td>
+                  </tr>
+                )}
                 {filteredInventory.map(item => (
                   <tr key={item.id}>
                     <td>
@@ -1244,9 +1330,10 @@ function ProcessingUnitView({
                       {!item.isPublished && item.qualityStatus === 'Passed' && (
                         <button
                           onClick={() => handlePublishListing(item)}
+                          disabled={publishingId === item.id}
                           className="btn btn-sm btn-outline-success fw-semibold shadow-sm"
                         >
-                          Publish to NGOs
+                          {publishingId === item.id ? 'Publishing…' : 'Publish to NGOs'}
                         </button>
                       )}
                       {item.isPublished && (
@@ -1303,12 +1390,17 @@ function ProcessingUnitView({
                 </tr>
               </thead>
               <tbody>
+                {showEmpty && requests.filter(r => r.orgId === org.id).length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="text-center text-muted py-4">No charity requests yet.</td>
+                  </tr>
+                )}
                 {requests.filter(r => r.orgId === org.id).map(req => (
                   <tr key={req.id}>
                     <td className="fw-semibold">{req.id}</td>
                     <td>
                       <span className="fw-bold text-dark d-block">{req.charityName}</span>
-                      <small className="text-muted">Auth Code: {req.pickupCode || 'Generated on approval'}</small>
+                      <small className="text-muted">Auth Code: {req.pickupCode || 'Issued after approval'}</small>
                     </td>
                     <td>{req.itemName}</td>
                     <td><span className="badge bg-light text-dark border">{req.quantityRequested} {req.unit}</span></td>
@@ -1326,10 +1418,10 @@ function ProcessingUnitView({
                     <td className="text-end">
                       {req.status === 'Pending' && (
                         <div className="d-flex justify-content-end gap-1">
-                          <button onClick={() => handleApproveRequest(req)} className="btn btn-sm btn-success">
+                          <button onClick={() => handleApproveRequest(req)} disabled={requestActionId === req.id} className="btn btn-sm btn-success">
                             <Check size={13} className="me-1 inline" /> Approve
                           </button>
-                          <button onClick={() => handleRejectRequest(req.id)} className="btn btn-sm btn-outline-danger">
+                          <button onClick={() => handleRejectRequest(req.id)} disabled={requestActionId === req.id} className="btn btn-sm btn-outline-danger">
                             <X size={13} />
                           </button>
                         </div>
@@ -1483,8 +1575,8 @@ function ProcessingUnitView({
                 </div>
                 <div className="modal-footer bg-light">
                   <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowAddModal(false)}>Cancel</button>
-                  <button type="submit" className="btn btn-success btn-sm text-white" style={{ backgroundColor: THEME.primary }}>
-                    Commit Record to Inventory
+                  <button type="submit" disabled={savingInventory} className="btn btn-success btn-sm text-white" style={{ backgroundColor: THEME.primary }}>
+                    {savingInventory ? 'Saving…' : 'Commit Record to Inventory'}
                   </button>
                 </div>
               </form>
@@ -1657,32 +1749,35 @@ function CharityView({
   setActiveTab,
   org,
   listings,
-  setListings,
   requests,
   setRequests,
   addLog,
   addNotification,
-  onShowQr
+  onShowQr,
+  showEmpty,
+  onReload
 }: {
   activeTab: string;
   setActiveTab: (t: string) => void;
-  org: any;
+  org: Organization;
   listings: Listing[];
-  setListings: React.Dispatch<React.SetStateAction<Listing[]>>;
   requests: FoodRequest[];
   setRequests: React.Dispatch<React.SetStateAction<FoodRequest[]>>;
   addLog: (user: string, action: string) => void;
   addNotification: (text: string) => void;
   onShowQr: (req: FoodRequest) => void;
+  showEmpty: boolean;
+  onReload: () => Promise<boolean>;
 }) {
   const [searchTerm, setSearchTerm] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
   const [selectedListing, setSelectedListing] = useState<Listing | null>(null);
   const [requestQuantity, setRequestQuantity] = useState('');
   const [pickupTimeCommitment, setPickupTimeCommitment] = useState('');
+  const [submittingRequest, setSubmittingRequest] = useState(false);
 
   // Submit allocation request from charity side
-  const handleSubmitRequest = (e: React.FormEvent) => {
+  const handleSubmitRequest = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedListing) return;
     const qty = Number(requestQuantity);
@@ -1695,34 +1790,32 @@ function CharityView({
       return;
     }
 
-    const newReq: FoodRequest = {
-      id: `REQ-${Date.now().toString().slice(-4)}`,
-      listingId: selectedListing.id,
-      orgId: selectedListing.orgId,
-      charityId: org.id,
-      charityName: org.name,
-      itemName: selectedListing.itemName,
-      quantityRequested: qty,
-      unit: selectedListing.unit,
-      submittedAt: new Date().toISOString(),
-      requestedPickupTime: pickupTimeCommitment,
-      status: 'Pending',
-      pickupCode: null,
-      confirmedByUnit: false,
-      confirmedByCharity: false
-    };
-
-    setRequests(prev => [newReq, ...prev]);
-
-    // Deduct remaining quantity from listing
-    setListings(prev => prev.map(l => l.id === selectedListing.id ? { ...l, remainingQty: Math.max(0, l.remainingQty - qty) } : l));
-
-    addLog(org.name, `Submitted pickup request for ${qty} ${selectedListing.unit} of ${selectedListing.itemName}`);
-    addNotification(`New request from ${org.name} for ${selectedListing.itemName}`);
-    alert('Request transmitted to kitchen facility! You will receive a secure gate pickup code upon approval.');
-    setSelectedListing(null);
-    setRequestQuantity('');
-    setActiveTab('my_requests');
+    setSubmittingRequest(true);
+    try {
+      await createRequest({
+        listingId: selectedListing.id,
+        orgId: selectedListing.orgId,
+        charityId: org.id,
+        charityName: org.name,
+        itemName: selectedListing.itemName,
+        quantityRequested: qty,
+        unit: selectedListing.unit,
+        submittedAt: new Date().toISOString(),
+        requestedPickupTime: pickupTimeCommitment
+      });
+      const refreshed = await onReload();
+      if (!refreshed) return;
+      addLog(org.name, `Submitted pickup request for ${qty} ${selectedListing.unit} of ${selectedListing.itemName}`);
+      addNotification(`New request from ${org.name} for ${selectedListing.itemName}`);
+      alert('Request transmitted to kitchen facility! You will receive a secure gate pickup code upon approval.');
+      setSelectedListing(null);
+      setRequestQuantity('');
+      setActiveTab('my_requests');
+    } catch (error) {
+      alert(getErrorMessage(error));
+    } finally {
+      setSubmittingRequest(false);
+    }
   };
 
   // Confirm receipt from charity side
@@ -1793,7 +1886,7 @@ function CharityView({
                       </div>
                     </div>
                   ))}
-                  {activeListings.length === 0 && (
+                  {showEmpty && activeListings.length === 0 && (
                     <div className="col-12 text-center py-4 text-muted">
                       No surplus batches currently pending collection. Check back shortly.
                     </div>
@@ -1810,7 +1903,7 @@ function CharityView({
                     <strong>1. Certified Thermal Transit:</strong> NGOs collect using clean, insulated food-grade crates.
                   </div>
                   <div className="p-2 border rounded-2 bg-light">
-                    <strong>2. Gate Code Verification:</strong> Present the digital code (`FW-XXXX`) at the kitchen loading bay.
+                    <strong>2. Gate Code Verification:</strong> Present the pickup code issued after kitchen approval at the loading bay.
                   </div>
                   <div className="p-2 border rounded-2 bg-light">
                     <strong>3. Dual Handshake Confirmation:</strong> Both kitchen and NGO confirm handover on the app.
@@ -1860,6 +1953,11 @@ function CharityView({
 
           {/* Grid of Food Listings */}
           <div className="row g-3">
+            {showEmpty && activeListings.length === 0 && (
+              <div className="col-12 text-center py-4 text-muted">
+                No surplus listings are available.
+              </div>
+            )}
             {activeListings.map(listing => (
               <div key={listing.id} className="col-12 col-md-6 col-xl-4">
                 <div className="card h-100 border rounded-3 p-3 shadow-none fw-card-hover" style={{ borderColor: THEME.border }}>
@@ -1930,6 +2028,11 @@ function CharityView({
                 </tr>
               </thead>
               <tbody>
+                {showEmpty && myRequests.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="text-center text-muted py-4">No pickup requests yet.</td>
+                  </tr>
+                )}
                 {myRequests.map(req => (
                   <tr key={req.id}>
                     <td className="fw-semibold">{req.id}</td>
@@ -1945,7 +2048,7 @@ function CharityView({
                           </button>
                         </div>
                       ) : (
-                        <span className="text-muted">Generated upon approval</span>
+                        <span className="text-muted">Issued after approval</span>
                       )}
                     </td>
                     <td>
@@ -2040,8 +2143,8 @@ function CharityView({
                 </div>
                 <div className="modal-footer bg-light">
                   <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSelectedListing(null)}>Cancel</button>
-                  <button type="submit" className="btn btn-success btn-sm text-white" style={{ backgroundColor: THEME.primary }}>
-                    Submit Pickup Request
+                  <button type="submit" disabled={submittingRequest} className="btn btn-success btn-sm text-white" style={{ backgroundColor: THEME.primary }}>
+                    {submittingRequest ? 'Submitting…' : 'Submit Pickup Request'}
                   </button>
                 </div>
               </form>
@@ -2059,29 +2162,51 @@ function CharityView({
 function AdminView({
   activeTab,
   organizations,
-  setOrganizations,
   listings,
   requests,
   activityLogs,
-  addLog
+  addLog,
+  showEmpty,
+  onReload
 }: {
   activeTab: string;
   organizations: Organization[];
-  setOrganizations: React.Dispatch<React.SetStateAction<Organization[]>>;
   listings: Listing[];
   requests: FoodRequest[];
   activityLogs: ActivityLog[];
   addLog: (user: string, action: string) => void;
+  showEmpty: boolean;
+  onReload: () => Promise<boolean>;
 }) {
-  const handleVerifyOrg = (orgId: string) => {
-    setOrganizations(prev => prev.map(o => o.id === orgId ? { ...o, status: 'Verified' as const } : o));
-    addLog('Platform Admin', `Approved and verified organization ID: ${orgId}`);
-    alert(`Organization ${orgId} verified successfully.`);
+  const [statusActionId, setStatusActionId] = useState<string | null>(null);
+
+  const handleVerifyOrg = async (orgId: string) => {
+    setStatusActionId(orgId);
+    try {
+      await updateOrganizationStatus(orgId, 'Verified');
+      const refreshed = await onReload();
+      if (!refreshed) return;
+      addLog('Platform Admin', `Approved and verified organization ID: ${orgId}`);
+      alert(`Organization ${orgId} verified successfully.`);
+    } catch (error) {
+      alert(getErrorMessage(error));
+    } finally {
+      setStatusActionId(null);
+    }
   };
 
-  const handleSuspendOrg = (orgId: string) => {
-    setOrganizations(prev => prev.map(o => o.id === orgId ? { ...o, status: 'Suspended' as const } : o));
-    addLog('Platform Admin', `Suspended credentials for organization ID: ${orgId}`);
+  const handleSuspendOrg = async (orgId: string) => {
+    setStatusActionId(orgId);
+    try {
+      await updateOrganizationStatus(orgId, 'Suspended');
+      const refreshed = await onReload();
+      if (!refreshed) return;
+      addLog('Platform Admin', `Suspended credentials for organization ID: ${orgId}`);
+    } catch (error) {
+      alert(getErrorMessage(error));
+    } finally {
+      setStatusActionId(null);
+    }
   };
 
   const adminStats = useMemo(() => {
@@ -2141,6 +2266,11 @@ function AdminView({
                 </tr>
               </thead>
               <tbody>
+                {showEmpty && organizations.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="text-center text-muted py-4">No organizations returned by the API.</td>
+                  </tr>
+                )}
                 {organizations.map(o => (
                   <tr key={o.id}>
                     <td className="fw-semibold text-muted">{o.id}</td>
@@ -2552,7 +2682,7 @@ function QrPassModal({ request, onClose }: { request: FoodRequest; onClose: () =
           <div className="mb-2">
             <span className="text-muted small d-block">Present Code to Kitchen Security:</span>
             <span className="fs-3 font-monospace fw-bold px-3 py-1 bg-light rounded border text-dark">
-              {request.pickupCode || 'FW-8924'}
+              {request.pickupCode || 'Awaiting pickup code'}
             </span>
           </div>
 
