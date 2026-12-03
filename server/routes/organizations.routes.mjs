@@ -1,0 +1,1 @@
+﻿import { Router } from "express"; import { getOrganizations, createOrganization, updateOrganizationStatus } from "../controllers/organizations.controller.mjs"; const router = Router(); router.get("/", getOrganizations); router.post("/", createOrganization); router.patch("/:id/status", updateOrganizationStatus); export default router;
