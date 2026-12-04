@@ -1,0 +1,1 @@
+﻿import { Router } from "express"; import { getInventory, createInventory } from "../controllers/inventory.controller.mjs"; const router = Router(); router.get("/", getInventory); router.post("/", createInventory); export default router;
