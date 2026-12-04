@@ -1,18 +1,33 @@
 ﻿import db from "../config/db.mjs";
+
 export const getListings = async (req, res) => {
-  try {
-    const [rows] = await db.query(
-      "SELECT l.*, i.item_name, i.category, o.name AS organization_name FROM listings l JOIN inventory i ON l.inventory_id = i.inventory_id JOIN organizations o ON i.organization_id = o.organization_id WHERE l.status = 'ACTIVE' ORDER BY l.listing_id DESC",
-    );
-    res.json(rows);
-  } catch (error) {
-    console.error(error.message);
-    res.status(500).json({ message: "Failed to fetch listings" });
-  }
+    try {
+        const [rows] = await db.query(
+            `SELECT
+                l.*,
+                i.item_name,
+                i.category,
+                o.name AS organization_name
+             FROM listings l
+             JOIN inventory i
+                ON l.inventory_id = i.inventory_id
+             JOIN organizations o
+                ON i.organization_id = o.organization_id
+             WHERE l.status = 'ACTIVE'
+             ORDER BY l.listing_id DESC`
+        );
+
+        res.json(rows);
+    } catch (error) {
+        console.error(error.message);
+        res.status(500).json({
+            message: "Failed to fetch listings"
+        });
+    }
 };
 
 export const createListing = async (req, res) => {
-    const connection = await db.getConnection();
+    let connection;
     let transactionStarted = false;
 
     try {
@@ -26,39 +41,49 @@ export const createListing = async (req, res) => {
             pickup_window
         } = req.body ?? {};
 
+        const inventoryId = Number(inventory_id);
         const quantity = Number(total_qty);
 
         if (
-            !inventory_id ||
+            !Number.isInteger(inventoryId) ||
+            inventoryId <= 0 ||
             !Number.isFinite(quantity) ||
             quantity <= 0 ||
-            !unit ||
-            !pickup_location
+            typeof unit !== "string" ||
+            !unit.trim() ||
+            typeof pickup_location !== "string" ||
+            !pickup_location.trim()
         ) {
             return res.status(400).json({
                 message: "Inventory, valid quantity, unit and pickup location are required"
             });
         }
 
+        connection = await db.getConnection();
+
         await connection.beginTransaction();
         transactionStarted = true;
 
-        // Lock inventory row to prevent simultaneous listing conflicts
         const [rows] = await connection.query(
-            `SELECT i.inventory_id, i.organization_id,
-                    i.predicted_surplus, i.unit AS inventory_unit,
-                    o.status, o.type
+            `SELECT
+                i.inventory_id,
+                i.organization_id,
+                i.predicted_surplus,
+                i.unit AS inventory_unit,
+                o.status,
+                o.type
              FROM inventory i
              JOIN organizations o
-             ON i.organization_id = o.organization_id
+                ON i.organization_id = o.organization_id
              WHERE i.inventory_id = ?
              FOR UPDATE`,
-            [inventory_id]
+            [inventoryId]
         );
 
         if (!rows.length) {
             await connection.rollback();
             transactionStarted = false;
+
             return res.status(404).json({
                 message: "Inventory record not found"
             });
@@ -66,26 +91,42 @@ export const createListing = async (req, res) => {
 
         const inventory = rows[0];
 
+        // Prevent users from publishing another organization's inventory.
+        if (
+            req.user.role !== "ADMIN" &&
+            Number(inventory.organization_id) !==
+                Number(req.user.organization_id)
+        ) {
+            await connection.rollback();
+            transactionStarted = false;
+
+            return res.status(403).json({
+                message: "You cannot publish another organization's inventory"
+            });
+        }
+
         if (
             inventory.type !== "PROCESSING_UNIT" ||
             inventory.status !== "VERIFIED"
         ) {
             await connection.rollback();
             transactionStarted = false;
+
             return res.status(403).json({
                 message: "Only verified processing units can publish food"
             });
         }
 
-        if (unit !== inventory.inventory_unit) {
+        if (unit.trim() !== inventory.inventory_unit) {
             await connection.rollback();
             transactionStarted = false;
+
             return res.status(400).json({
                 message: "Listing unit must match the inventory unit"
             });
         }
 
-        // Calculate surplus already used by existing listings
+        // Calculate surplus already used by existing listings.
         const [usageRows] = await connection.query(
             `SELECT COALESCE(
                 SUM(
@@ -97,9 +138,9 @@ export const createListing = async (req, res) => {
                     END
                 ), 0
             ) AS used_surplus
-            FROM listings
-            WHERE inventory_id = ?`,
-            [inventory_id]
+             FROM listings
+             WHERE inventory_id = ?`,
+            [inventoryId]
         );
 
         const usedSurplus = Number(usageRows[0].used_surplus);
@@ -110,23 +151,32 @@ export const createListing = async (req, res) => {
         if (quantity > remainingSurplus) {
             await connection.rollback();
             transactionStarted = false;
+
             return res.status(400).json({
                 message: `Only ${Math.max(0, remainingSurplus)} ${unit} of surplus is available for listing`
             });
         }
 
-        // Create the listing
+        // Create the listing.
         const [result] = await connection.query(
             `INSERT INTO listings
-            (inventory_id, total_qty, available_qty, unit,
-             expiry_time, storage_requirement, pickup_location,
-             pickup_window, status)
+            (
+                inventory_id,
+                total_qty,
+                available_qty,
+                unit,
+                expiry_time,
+                storage_requirement,
+                pickup_location,
+                pickup_window,
+                status
+            )
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE')`,
             [
-                inventory_id,
+                inventoryId,
                 quantity,
                 quantity,
-                unit,
+                unit.trim(),
                 expiry_time || null,
                 storage_requirement || null,
                 pickup_location.trim(),
@@ -146,7 +196,7 @@ export const createListing = async (req, res) => {
         });
 
     } catch (error) {
-        if (transactionStarted) {
+        if (transactionStarted && connection) {
             await connection.rollback();
         }
 
@@ -157,7 +207,8 @@ export const createListing = async (req, res) => {
         });
 
     } finally {
-        connection.release();
+        if (connection) {
+            connection.release();
+        }
     }
 };
-
