@@ -30,8 +30,7 @@ ai-module/
 │   └── prediction.service.mjs
 ├── .env
 ├── .env.example
-├── README.md
-└── server.mjs
+└── README.md
 ```
 
 ## Setup Instructions
@@ -44,9 +43,10 @@ From the main FoodWise-AI project folder, run:
 npm install
 ```
 
-### 2. Configure the Gemini API key
+### 2. Configure Gemini and backend environment
 
-Create a `.env` file inside the `ai-module` folder.
+The single FoodWise backend reads `GEMINI_API_KEY` from the project-root `.env`
+file. Add it there alongside the database and authentication configuration:
 
 Add:
 
@@ -54,23 +54,32 @@ Add:
 GEMINI_API_KEY=your_gemini_api_key_here
 ```
 
-Replace the placeholder with your own Gemini API key.
+The optional `ai-module/.env` fallback is not required for normal application
+startup; the project-root `.env` is the canonical configuration.
 
-**Security:** Never upload the actual `.env` file or API key to GitHub. The `.env.example` file contains only a placeholder.
+**Security:** Keep the Gemini key on the backend. Never add it to frontend
+configuration, responses, logs, or Git. The `.env.example` files contain
+placeholders only.
 
-### 3. Start the AI server
+### 3. Start the application
 
-From the main FoodWise-AI project folder, run:
+Start the only backend entry point from the project root:
 
 ```bash
-node ai-module/server.mjs
+node server/server.mjs
 ```
 
-The server runs at:
+It serves the application API, including `/api/ai/copilot`, on port `5001` by
+default. Start the frontend separately with:
 
-```text
-http://localhost:5001
+```bash
+npm run dev
 ```
+
+The frontend API base URL is `VITE_API_BASE_URL` and should match the backend
+origin. AI endpoints require a valid Bearer token. Pending, rejected, or
+suspended organizations cannot use protected AI routes; ADMIN accounts follow
+the existing backend authorization rules.
 
 ## API Endpoints
 
@@ -145,17 +154,25 @@ POST /api/ai/copilot
 ```json
 {
   "message": "Give me three ways to reduce food waste in a college cafeteria.",
-  "role": "UNIT"
+  "history": [
+    { "role": "user", "text": "How can I reduce food waste?" },
+    { "role": "assistant", "text": "Start with demand planning and safe donation." }
+  ]
 }
 ```
 
-**Supported roles:**
+The role is derived from the authenticated account and is never accepted from
+the request body. Conversation history is optional and limited to the most
+recent 12 turns.
 
-- `UNIT` – Guidance for kitchens and food-producing units.
-- `NGO` – Guidance for NGOs and food donation coordination.
-- `ADMIN` – Guidance for platform administrators.
-
-The API sends the question and role-specific instructions to the Gemini service and returns the generated response.
+The Copilot supports free-text questions and follow-ups. For platform-specific
+questions it first loads a bounded, read-only database snapshot scoped to the
+authenticated role and organization, then sends that snapshot to Gemini.
+Kitchens see their own listings and requests; NGOs see verified available
+listings and their own requests; ADMIN accounts receive aggregate platform
+statistics. Contact details and credentials are not included. No
+model-generated SQL is executed. If database data is unavailable, the request
+returns an error rather than inventing platform statistics.
 
 **Example response:**
 
@@ -171,15 +188,16 @@ The API sends the question and role-specific instructions to the Gemini service 
 - The current surplus prediction is a statistical baseline, not a trained machine learning model.
 - Historical demand is averaged to estimate future demand.
 - The prediction currently uses data supplied in the API request.
-- Direct integration with the platform's inventory database and historical transaction records is a future integration task.
-- Gemini responses depend on API availability and configured usage limits.
+- Copilot responses depend on Gemini availability, the configured API key, and usage limits.
 - Food safety decisions should follow applicable official food safety guidance.
 
 ## Security
 
-- Gemini API credentials must remain in the local `.env` file.
-- Never expose API keys in frontend code or commit them to GitHub.
-- Use `.env.example` as a configuration template.
+- Gemini API credentials remain in the backend `.env` file.
+- AI routes require authentication and verified-organization access where applicable.
+- Platform context is queried with fixed, read-only SQL and scoped by the authenticated account.
+- Never expose API keys in frontend code, logs, responses, or GitHub.
+- Use `.env.example` as a configuration template only.
 
 ## Project Purpose
 

@@ -10,18 +10,19 @@ import {
   inventoryPredictionController
 } from "../controllers/inventoryPrediction.controller.mjs";
 
-const router = Router();
+export function createAiRouter({
+  copilotController: copilotHandler = copilotController
+} = {}) {
+  const router = Router();
 
-// Existing food surplus prediction API
-router.post("/predict-surplus", predictSurplusController);
+  router.post("/predict-surplus", predictSurplusController);
+  router.post("/copilot", copilotHandler);
+  router.post(
+    "/inventory/:inventoryId/predict-surplus",
+    inventoryPredictionController
+  );
 
-// Existing Gemini AI Copilot API
-router.post("/copilot", copilotController);
+  return router;
+}
 
-// New database-backed inventory prediction API
-router.post(
-  "/inventory/:inventoryId/predict-surplus",
-  inventoryPredictionController
-);
-
-export default router;
+export default createAiRouter();

@@ -9,7 +9,12 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test:backend": "node --test server/tests/organization-access.test.mjs server/tests/request-handover.test.mjs server/tests/copilot.test.mjs server/tests/main-server-copilot.test.mjs",
+    "test:frontend": "node --import tsx --test src/services/request-handover.test.mjs src/services/copilotConversation.test.mjs",
+    "create-admin": "node server/scripts/create-admin.mjs",
+    "migrate:organizations": "node server/scripts/migrate-organizations.mjs",
+    "reset-test-account-password": "node server/scripts/reset-test-account-password.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
@@ -18,6 +23,7 @@
     "bcryptjs": "^3.0.3",
     "bootstrap": "^5.3.8",
     "canvas-confetti": "^1.9.4",
+    "cors": "^2.8.6",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
     "jsonwebtoken": "^9.0.3",

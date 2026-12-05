@@ -12,6 +12,7 @@ export const getRequests = async (req, res) => {
                 r.quantity_requested,
                 r.pickup_time,
                 r.status,
+                r.pickup_code,
                 r.confirmed_by_unit,
                 r.confirmed_by_charity,
                 r.created_at,
@@ -373,13 +374,19 @@ export const updateRequestStatus = async (req, res) => {
 
 // CONFIRM COLLECTION
 export const confirmCollection = async (req, res) => {
-    const { id } = req.params;
+    const requestId = Number(req.params.id);
     const { pickup_code } = req.body ?? {};
     const user = req.user;
 
     if (!user || !["KITCHEN", "NGO"].includes(user.role)) {
         return res.status(403).json({
             message: "Unauthorized user"
+        });
+    }
+
+    if (!Number.isInteger(requestId) || requestId <= 0) {
+        return res.status(400).json({
+            message: "A valid request ID is required"
         });
     }
 
@@ -410,7 +417,7 @@ export const confirmCollection = async (req, res) => {
              JOIN inventory i ON l.inventory_id = i.inventory_id
              WHERE r.request_id = ?
              FOR UPDATE`,
-            [id]
+            [requestId]
         );
 
         if (!rows.length) {
@@ -424,26 +431,6 @@ export const confirmCollection = async (req, res) => {
 
         const request = rows[0];
 
-        if (request.status !== "APPROVED") {
-            await connection.rollback();
-            transactionStarted = false;
-
-            return res.status(400).json({
-                message: "Only approved requests can be collected"
-            });
-        }
-
-        if (request.pickup_code !== pickup_code) {
-            await connection.rollback();
-            transactionStarted = false;
-
-            return res.status(400).json({
-                message: "Invalid pickup code"
-            });
-        }
-
-        let column;
-
         if (user.role === "KITCHEN") {
             if (
                 Number(user.organization_id) !==
@@ -456,9 +443,13 @@ export const confirmCollection = async (req, res) => {
                     message: "Not your kitchen's request"
                 });
             }
-
-            column = "confirmed_by_unit";
-
+            if (request.confirmed_by_unit) {
+                await connection.rollback();
+                transactionStarted = false;
+                return res.status(409).json({
+                    message: "Kitchen handover has already been confirmed"
+                });
+            }
         } else {
             if (
                 Number(user.organization_id) !==
@@ -471,44 +462,77 @@ export const confirmCollection = async (req, res) => {
                     message: "Not your NGO's request"
                 });
             }
-
-            column = "confirmed_by_charity";
+            if (request.confirmed_by_charity) {
+                await connection.rollback();
+                transactionStarted = false;
+                return res.status(409).json({
+                    message: "Receipt has already been confirmed"
+                });
+            }
+            if (!request.confirmed_by_unit) {
+                await connection.rollback();
+                transactionStarted = false;
+                return res.status(409).json({
+                    message: "The kitchen must confirm dispatch before receipt"
+                });
+            }
         }
 
-        if (request[column]) {
+        if (request.status !== "APPROVED") {
             await connection.rollback();
             transactionStarted = false;
 
             return res.status(409).json({
-                message: "You have already confirmed collection"
+                message: "Only approved requests can be confirmed"
             });
         }
 
-        await connection.query(
-            `UPDATE food_requests
-             SET ${column} = 1,
-                 status = CASE
-                     WHEN (
-                         confirmed_by_unit = 1
-                         OR ? = 'confirmed_by_unit'
-                     )
-                     AND (
-                         confirmed_by_charity = 1
-                         OR ? = 'confirmed_by_charity'
-                     )
-                     THEN 'COLLECTED'
-                     ELSE status
-                 END
-             WHERE request_id = ?`,
-            [column, column, id]
-        );
+        if (request.pickup_code !== pickup_code) {
+            await connection.rollback();
+            transactionStarted = false;
+
+            return res.status(400).json({
+                message: "Invalid pickup code"
+            });
+        }
+
+        const [result] = user.role === "KITCHEN"
+            ? await connection.query(
+                `UPDATE food_requests
+                 SET confirmed_by_unit = 1
+                 WHERE request_id = ?
+                   AND status = 'APPROVED'
+                   AND confirmed_by_unit = 0`,
+                [requestId]
+            )
+            : await connection.query(
+                `UPDATE food_requests
+                 SET confirmed_by_charity = 1,
+                     status = 'COLLECTED'
+                 WHERE request_id = ?
+                   AND status = 'APPROVED'
+                   AND confirmed_by_unit = 1
+                   AND confirmed_by_charity = 0`,
+                [requestId]
+            );
+
+        if (result.affectedRows !== 1) {
+            await connection.rollback();
+            transactionStarted = false;
+            return res.status(409).json({
+                message: "Request status changed; refresh and try again"
+            });
+        }
 
         await connection.commit();
         transactionStarted = false;
 
         res.json({
-            message: "Collection confirmation recorded",
-            request_id: Number(id),
+            message: user.role === "KITCHEN"
+                ? "Kitchen dispatch confirmed"
+                : "Recipient receipt confirmed",
+            request_id: requestId,
+            status: user.role === "NGO" ? "COLLECTED" : "APPROVED",
             confirmed_by: user.role
         });
 

@@ -42,18 +42,31 @@ import {
   ExternalLink
 } from 'lucide-react';
 import {
+  ApiError,
   createInventory,
   createListing,
   createRequest,
+  confirmCollection,
   getErrorMessage,
+  getAuthToken,
+  getCurrentUser,
   getInventory,
   getListings,
   getOrganizations,
   getRequests,
+  login,
+  logout,
+  register,
+  askCopilot,
   updateOrganizationStatus,
   updateRequestStatus,
-  addCopilot
+  type AuthenticatedUser,
+  type CurrentUser,
+  type CopilotTurn,
+  type RegistrationPayload
 } from './services/api';
+import { canConfirmReceipt } from './services/mappers';
+import { COPILOT_QUICK_PROMPTS, toCopilotHistory } from './services/copilotConversation.mjs';
 
 /* ==========================================================================
    THEME STYLING CONSTANTS (Fresh Green + Warm Ivory)
@@ -80,7 +93,7 @@ export interface Organization {
   name: string;
   type: 'Processing Unit' | 'NGO / Charity';
   location: string;
-  status: 'Verified' | 'Pending Verification' | 'Suspended';
+  status: 'Verified' | 'Pending Verification' | 'Suspended' | 'Rejected';
   contactPerson: string;
   email: string;
   phone?: string;
@@ -396,10 +409,30 @@ function ResourceNotice({ loading, error }: { loading: boolean; error: string | 
   return null;
 }
 
+type DashboardRole = 'UNIT' | 'NGO' | 'ADMIN';
+type SessionUser = AuthenticatedUser | CurrentUser;
+
+function dashboardRoleFromBackend(role: string): DashboardRole {
+  if (role === 'KITCHEN') return 'UNIT';
+  if (role === 'NGO' || role === 'ADMIN') return role;
+  throw new Error('Your account has an unsupported role.');
+}
+
+function organizationStatusFromBackend(status: string | null): Organization['status'] | null {
+  if (status === 'VERIFIED') return 'Verified';
+  if (status === 'PENDING') return 'Pending Verification';
+  if (status === 'SUSPENDED') return 'Suspended';
+  if (status === 'REJECTED') return 'Rejected';
+  return null;
+}
+
 export default function App() {
-  const [currentUserRole, setCurrentUserRole] = useState<'LANDING' | 'UNIT' | 'NGO' | 'ADMIN' | 'UNVERIFIED_NGO'>(() => {
-    return (localStorage.getItem('foodwise_role') as any) || 'LANDING';
-  });
+  const [currentUserRole, setCurrentUserRole] = useState<DashboardRole | 'LANDING'>('LANDING');
+  const [authenticatedUser, setAuthenticatedUser] = useState<SessionUser | null>(null);
+  const [isRestoringSession, setIsRestoringSession] = useState(() => Boolean(getAuthToken()));
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [registrationMessage, setRegistrationMessage] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<string>('dashboard');
   const [showCopilot, setShowCopilot] = useState<boolean>(false);
@@ -423,18 +456,50 @@ export default function App() {
     { id: 3, text: 'Sunrise Hope Foundation registration pending document review', time: '3h ago', unread: false }
   ]);
 
-  // Role and local-only logs stay on this device. API records are not cached here.
+  // Local-only logs stay on this device. API records and profile data are not cached here.
   useEffect(() => {
-    localStorage.setItem('foodwise_role', currentUserRole);
     localStorage.setItem('foodwise_logs', JSON.stringify(activityLogs));
-  }, [currentUserRole, activityLogs]);
+  }, [activityLogs]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!getAuthToken()) {
+      setIsRestoringSession(false);
+      return;
+    }
+
+    void getCurrentUser()
+      .then(user => {
+        const role = dashboardRoleFromBackend(user.role);
+        if (!cancelled) {
+          setAuthenticatedUser(user);
+          setCurrentUserRole(role);
+          setActiveTab('dashboard');
+        }
+      })
+      .catch(error => {
+        logout();
+        if (!cancelled) {
+          setAuthenticatedUser(null);
+          setCurrentUserRole('LANDING');
+          setAuthError(getErrorMessage(error));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsRestoringSession(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const loadApiData = useCallback(async (): Promise<boolean> => {
     setDataLoading(true);
     setDataError(null);
     try {
       const [orgs, inventoryItems, listingItems, requestItems] = await Promise.all([
-        getOrganizations(),
+        currentUserRole === 'ADMIN' ? getOrganizations() : Promise.resolve([]),
         getInventory(),
         getListings(),
         getRequests(),
@@ -446,20 +511,36 @@ export default function App() {
       return true;
     } catch (error) {
       setDataError(getErrorMessage(error));
+      if (currentUserRole !== 'ADMIN' && error instanceof ApiError && error.status === 403) {
+        setInventory([]);
+        setListings([]);
+        setRequests([]);
+        try {
+          setAuthenticatedUser(await getCurrentUser());
+        } catch (sessionError) {
+          logout();
+          setAuthenticatedUser(null);
+          setCurrentUserRole('LANDING');
+          setOrganizations([]);
+          setShowCopilot(false);
+          setAuthError(getErrorMessage(sessionError));
+        }
+      }
       return false;
     } finally {
       setDataLoading(false);
     }
-  }, []);
+  }, [currentUserRole]);
 
   useEffect(() => {
-    if (currentUserRole === 'LANDING') return;
+    if (currentUserRole === 'LANDING' || isRestoringSession) return;
+    if (currentUserRole !== 'ADMIN' && authenticatedUser?.organization_status !== 'VERIFIED') return;
     void loadApiData();
-  }, [currentUserRole, loadApiData]);
+  }, [authenticatedUser, currentUserRole, isRestoringSession, loadApiData]);
 
   const showEmpty = !dataLoading && !dataError;
 
-  const handleResetData = () => {
+  const handleRefreshData = () => {
     if (window.confirm('Reload organizations, inventory, listings, and requests from the API? Local activity logs stay on this device.')) {
       void loadApiData();
     }
@@ -476,150 +557,221 @@ export default function App() {
     setNotifications(prev => [{ id: Date.now(), text, time: 'Just now', unread: true }, ...prev]);
   };
 
-  // No login yet. Swap this for the authenticated organization when auth arrives.
-  const currentOrg = useMemo(() => {
-    if (currentUserRole === 'UNIT') return organizations.find(o => o.type === 'Processing Unit') ?? null;
-    if (currentUserRole === 'NGO') return organizations.find(o => o.type === 'NGO / Charity') ?? null;
-    if (currentUserRole === 'UNVERIFIED_NGO') {
-      return organizations.find(o => o.type === 'NGO / Charity' && o.status !== 'Verified')
-        ?? organizations.find(o => o.type === 'NGO / Charity')
-        ?? null;
+  const matchingOrg = useMemo(() => {
+    if (!authenticatedUser || authenticatedUser.organization_id === null) return null;
+    return organizations.find(org => org.id === String(authenticatedUser.organization_id)) ?? null;
+  }, [authenticatedUser, organizations]);
+
+  const currentOrg = useMemo<Organization | null>(() => {
+    if (currentUserRole === 'ADMIN') {
+      return {
+        name: 'FoodWise AI Oversight Authority',
+        type: 'Processing Unit',
+        id: 'ADMIN-ROOT',
+        location: 'National Coordination Grid',
+        status: 'Verified',
+        contactPerson: '',
+        email: '',
+        joinedDate: '',
+      };
     }
-    if (currentUserRole === 'ADMIN') return { name: 'FoodWise AI Oversight Authority', type: 'Platform Oversight', id: 'ADMIN-ROOT', location: 'National Coordination Grid', status: 'Verified' } as any;
-    return null;
-  }, [currentUserRole, organizations]);
+    if (!authenticatedUser || authenticatedUser.organization_id === null) return null;
+    if (matchingOrg) return matchingOrg;
+
+    const userName = 'name' in authenticatedUser ? authenticatedUser.name : '';
+    const userEmail = 'email' in authenticatedUser ? authenticatedUser.email : '';
+    const backendStatus = 'organization_status' in authenticatedUser
+      ? authenticatedUser.organization_status
+      : null;
+    return {
+      id: String(authenticatedUser.organization_id),
+      name: userName || 'Your organization',
+      type: currentUserRole === 'UNIT' ? 'Processing Unit' : 'NGO / Charity',
+      location: '',
+      status: organizationStatusFromBackend(backendStatus) ?? 'Pending Verification',
+      contactPerson: userName,
+      email: userEmail,
+      joinedDate: '',
+    };
+  }, [authenticatedUser, currentUserRole, matchingOrg]);
+
+  const organizationStatusKnown = currentUserRole === 'ADMIN'
+    || matchingOrg !== null
+    || Boolean(authenticatedUser && 'organization_status' in authenticatedUser && authenticatedUser.organization_status);
+
+  const handleLogin = async (email: string, password: string) => {
+    setAuthSubmitting(true);
+    setAuthError(null);
+    setRegistrationMessage(null);
+    try {
+      const user = await login(email, password);
+      const role = dashboardRoleFromBackend(user.role);
+      setAuthenticatedUser(user);
+      setCurrentUserRole(role);
+      setActiveTab('dashboard');
+    } catch (error) {
+      logout();
+      setAuthenticatedUser(null);
+      setCurrentUserRole('LANDING');
+      setAuthError(getErrorMessage(error));
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handleRegister = async (payload: RegistrationPayload) => {
+    setAuthSubmitting(true);
+    setAuthError(null);
+    setRegistrationMessage(null);
+    try {
+      const response = await register(payload);
+      const message = response.message.trim();
+      setRegistrationMessage(
+        message.toLowerCase().includes('pending')
+          ? message
+          : `${message ? `${message} ` : ''}Organization verification is pending.`
+      );
+    } catch (error) {
+      setAuthError(getErrorMessage(error));
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handleLogout = () => {
+    logout();
+    setAuthenticatedUser(null);
+    setCurrentUserRole('LANDING');
+    setActiveTab('dashboard');
+    setShowCopilot(false);
+    setOrganizations([]);
+    setInventory([]);
+    setListings([]);
+    setRequests([]);
+    setDataError(null);
+    setAuthError(null);
+    setRegistrationMessage(null);
+  };
 
   return (
     <div style={{ backgroundColor: THEME.bg, minHeight: '100vh', color: THEME.textDark }}>
-      {/* GLOBAL DEMO CONTROLLER STRIP */}
-      <header className="py-2 px-3 border-bottom d-flex flex-wrap justify-content-between align-items-center shadow-sm" style={{ backgroundColor: '#104A30', color: '#FFFFFF', fontSize: '0.85rem' }}>
-        <div className="d-flex align-items-center gap-2">
-          <span className="badge bg-warning text-dark fw-bold d-flex align-items-center gap-1">
-            <Sparkles size={12} /> SIH 2026 Prototype
-          </span>
-          <span className="d-none d-md-inline text-white-50">| Role Switcher Simulator:</span>
-        </div>
-
-        <div className="d-flex align-items-center gap-2 flex-wrap">
-          <button
-            className={`btn btn-sm ${currentUserRole === 'LANDING' ? 'btn-light fw-bold text-success' : 'btn-outline-light'}`}
-            onClick={() => { setCurrentUserRole('LANDING'); setActiveTab('landing'); }}
-          >
-            Public Site
-          </button>
-          <button
-            className={`btn btn-sm ${currentUserRole === 'UNIT' ? 'btn-light fw-bold text-success' : 'btn-outline-light'}`}
-            onClick={() => { setCurrentUserRole('UNIT'); setActiveTab('dashboard'); }}
-          >
-            <Building2 size={14} className="me-1 inline" /> Kitchen Unit
-          </button>
-          <button
-            className={`btn btn-sm ${currentUserRole === 'NGO' ? 'btn-light fw-bold text-success' : 'btn-outline-light'}`}
-            onClick={() => { setCurrentUserRole('NGO'); setActiveTab('dashboard'); }}
-          >
-            <HeartHandshake size={14} className="me-1 inline" /> Verified NGO
-          </button>
-          <button
-            className={`btn btn-sm ${currentUserRole === 'UNVERIFIED_NGO' ? 'btn-warning text-dark fw-bold' : 'btn-outline-light'}`}
-            onClick={() => { setCurrentUserRole('UNVERIFIED_NGO'); setActiveTab('dashboard'); }}
-          >
-            <AlertTriangle size={13} className="me-1 inline" /> Unverified NGO
-          </button>
-          <button
-            className={`btn btn-sm ${currentUserRole === 'ADMIN' ? 'btn-light fw-bold text-success' : 'btn-outline-light'}`}
-            onClick={() => { setCurrentUserRole('ADMIN'); setActiveTab('dashboard'); }}
-          >
-            <ShieldCheck size={14} className="me-1 inline" /> Admin
-          </button>
-          <button
-            onClick={handleResetData}
-            title="Reset Mock Data"
-            className="btn btn-sm btn-outline-warning ms-1"
-          >
-            <RefreshCw size={13} className="me-1 inline" /> Reset State
-          </button>
-          <button
-            onClick={() => setShowCopilot(true)}
-            className="btn btn-sm text-white ms-1 d-none d-sm-inline-flex align-items-center gap-1"
-            style={{ backgroundColor: THEME.secondary }}
-          >
-            <Bot size={14} /> AI Copilot
-          </button>
-        </div>
-      </header>
-
-      {/* VIEW CONDITIONAL: PUBLIC LANDING OR DASHBOARD SHELL */}
-      {currentUserRole === 'LANDING' ? (
-        <PublicLandingPage onSelectRole={(role) => { setCurrentUserRole(role as any); setActiveTab('dashboard'); }} />
-      ) : currentUserRole === 'UNVERIFIED_NGO' ? (
-        <UnverifiedScreen onLogout={() => setCurrentUserRole('LANDING')} org={currentOrg} />
+      {isRestoringSession ? (
+        <div className="container py-5 text-center text-muted">Restoring your secure session…</div>
       ) : (
-        <AppLayout
-          role={currentUserRole}
-          org={currentOrg}
-          activeTab={activeTab}
-          setActiveTab={setActiveTab}
-          notifications={notifications}
-          setNotifications={setNotifications}
-          onLogout={() => setCurrentUserRole('LANDING')}
-          onOpenCopilot={() => setShowCopilot(true)}
-        >
-          {/* ROLE SPECIFIC SCREENS */}
-          <ResourceNotice loading={dataLoading} error={dataError} />
+        <>
+          {currentUserRole !== 'LANDING' && (
+            <header className="py-2 px-3 border-bottom d-flex flex-wrap justify-content-between align-items-center shadow-sm" style={{ backgroundColor: '#104A30', color: '#FFFFFF', fontSize: '0.85rem' }}>
+              <div className="d-flex align-items-center gap-2">
+                <span className="badge bg-warning text-dark fw-bold d-flex align-items-center gap-1">
+                  <Sparkles size={12} /> SIH 2026 Prototype
+                </span>
+                <span className="d-none d-md-inline text-white-50">
+                  | {currentUserRole === 'UNIT' ? 'Kitchen Unit' : currentUserRole === 'NGO' ? 'NGO' : 'Platform Admin'}
+                </span>
+              </div>
 
-          {currentUserRole === 'UNIT' && currentOrg && (
-            <ProcessingUnitView
+              <div className="d-flex align-items-center gap-2 flex-wrap">
+                <button onClick={handleRefreshData} title="Refresh data" className="btn btn-sm btn-outline-light">
+                  <RefreshCw size={13} className="me-1 inline" /> Refresh Data
+                </button>
+                <button
+                  onClick={() => setShowCopilot(true)}
+                  className="btn btn-sm text-white d-inline-flex align-items-center gap-1"
+                  style={{ backgroundColor: THEME.secondary }}
+                >
+                  <Bot size={14} /> AI Copilot
+                </button>
+                <button onClick={handleLogout} className="btn btn-sm btn-outline-light">
+                  <LogOut size={14} className="me-1 inline" /> Log Out
+                </button>
+              </div>
+            </header>
+          )}
+
+          {currentUserRole === 'LANDING' ? (
+            <PublicLandingPage
+              onLogin={handleLogin}
+              onRegister={handleRegister}
+              onClearFeedback={() => {
+                setAuthError(null);
+                setRegistrationMessage(null);
+              }}
+              submitting={authSubmitting}
+              error={authError}
+              registrationMessage={registrationMessage}
+            />
+          ) : currentUserRole !== 'ADMIN' && (
+            !currentOrg
+            || !organizationStatusKnown
+            || currentOrg.status !== 'Verified'
+          ) ? (
+            <UnverifiedScreen
+              onLogout={handleLogout}
+              org={currentOrg}
+              statusKnown={organizationStatusKnown}
+            />
+          ) : (
+            <AppLayout
+              role={currentUserRole}
+              org={currentOrg}
               activeTab={activeTab}
               setActiveTab={setActiveTab}
-              org={currentOrg}
-              inventory={inventory}
-              setInventory={setInventory}
-              listings={listings}
-              requests={requests}
-              setRequests={setRequests}
-              addLog={addLog}
-              addNotification={addNotification}
-              onShowQr={(req) => setShowQrModal(req)}
-              showEmpty={showEmpty}
-              onReload={loadApiData}
-            />
-          )}
-          {currentUserRole === 'UNIT' && showEmpty && !currentOrg && (
-            <div className="alert alert-warning">No processing unit organization was returned by the API.</div>
-          )}
+              notifications={notifications}
+              setNotifications={setNotifications}
+              onLogout={handleLogout}
+              onOpenCopilot={() => setShowCopilot(true)}
+            >
+              <ResourceNotice loading={dataLoading} error={dataError} />
 
-          {currentUserRole === 'NGO' && currentOrg && (
-            <CharityView
-              activeTab={activeTab}
-              setActiveTab={setActiveTab}
-              org={currentOrg}
-              listings={listings}
-              requests={requests}
-              setRequests={setRequests}
-              addLog={addLog}
-              addNotification={addNotification}
-              onShowQr={(req) => setShowQrModal(req)}
-              showEmpty={showEmpty}
-              onReload={loadApiData}
-            />
-          )}
-          {currentUserRole === 'NGO' && showEmpty && !currentOrg && (
-            <div className="alert alert-warning">No NGO organization was returned by the API.</div>
-          )}
+              {currentUserRole === 'UNIT' && currentOrg && (
+                <ProcessingUnitView
+                  activeTab={activeTab}
+                  setActiveTab={setActiveTab}
+                  org={currentOrg}
+                  inventory={inventory}
+                  setInventory={setInventory}
+                  listings={listings}
+                  requests={requests}
+                  setRequests={setRequests}
+                  addLog={addLog}
+                  addNotification={addNotification}
+                  onShowQr={(req) => setShowQrModal(req)}
+                  showEmpty={showEmpty}
+                  onReload={loadApiData}
+                />
+              )}
 
-          {currentUserRole === 'ADMIN' && (
-            <AdminView
-              activeTab={activeTab}
-              organizations={organizations}
-              listings={listings}
-              requests={requests}
-              activityLogs={activityLogs}
-              addLog={addLog}
-              showEmpty={showEmpty}
-              onReload={loadApiData}
-            />
+              {currentUserRole === 'NGO' && currentOrg && (
+                <CharityView
+                  activeTab={activeTab}
+                  setActiveTab={setActiveTab}
+                  org={currentOrg}
+                  listings={listings}
+                  requests={requests}
+                  setRequests={setRequests}
+                  addLog={addLog}
+                  addNotification={addNotification}
+                  onShowQr={(req) => setShowQrModal(req)}
+                  showEmpty={showEmpty}
+                  onReload={loadApiData}
+                />
+              )}
+
+              {currentUserRole === 'ADMIN' && (
+                <AdminView
+                  activeTab={activeTab}
+                  organizations={organizations}
+                  listings={listings}
+                  requests={requests}
+                  activityLogs={activityLogs}
+                  addLog={addLog}
+                  showEmpty={showEmpty}
+                  onReload={loadApiData}
+                />
+              )}
+            </AppLayout>
           )}
-        </AppLayout>
+        </>
       )}
 
       {/* QR / AUTHORIZATION PASS MODAL */}
@@ -1131,14 +1283,24 @@ function ProcessingUnitView({
   };
 
   // Handover confirmation from kitchen side
-  const handleConfirmHandover = (req: FoodRequest) => {
-    setRequests(prev => prev.map(r => r.id === req.id ? {
-      ...r,
-      status: r.confirmedByCharity ? 'Collected' : 'Handed Over',
-      confirmedByUnit: true
-    } : r));
-    addLog(org.name, `Confirmed physical food handover for allocation ${req.id}`);
-    alert('Kitchen handover recorded! Once the NGO driver confirms receipt on their device, the transaction is digitally sealed.');
+  const handleConfirmHandover = async (req: FoodRequest) => {
+    if (!req.pickupCode) {
+      alert('The pickup code is unavailable. Refresh requests and try again.');
+      return;
+    }
+
+    setRequestActionId(req.id);
+    try {
+      await confirmCollection(req.id, req.pickupCode);
+      const refreshed = await onReload();
+      if (!refreshed) return;
+      addLog(org.name, `Confirmed physical food handover for allocation ${req.id}`);
+      alert('Kitchen dispatch recorded. The NGO can now confirm receipt.');
+    } catch (error) {
+      alert(getErrorMessage(error));
+    } finally {
+      setRequestActionId(null);
+    }
   };
 
   const filteredInventory = inventory.filter(item => {
@@ -1439,10 +1601,11 @@ function ProcessingUnitView({
                           </button>
                           <button
                             onClick={() => handleConfirmHandover(req)}
+                            disabled={requestActionId === req.id}
                             className="btn btn-sm text-white"
                             style={{ backgroundColor: THEME.secondary }}
                           >
-                            Confirm Handover
+                            {requestActionId === req.id ? 'Confirming...' : 'Confirm Handover'}
                           </button>
                         </div>
                       )}
@@ -1776,6 +1939,7 @@ function CharityView({
   const [requestQuantity, setRequestQuantity] = useState('');
   const [pickupTimeCommitment, setPickupTimeCommitment] = useState('');
   const [submittingRequest, setSubmittingRequest] = useState(false);
+  const [requestActionId, setRequestActionId] = useState<string | null>(null);
 
   // Submit allocation request from charity side
   const handleSubmitRequest = async (e: React.FormEvent) => {
@@ -1820,22 +1984,31 @@ function CharityView({
   };
 
   // Confirm receipt from charity side
-  const handleConfirmReceipt = (req: FoodRequest) => {
-    setRequests(prev => prev.map(r => r.id === req.id ? {
-      ...r,
-      status: 'Collected',
-      confirmedByCharity: true
-    } : r));
-    addLog(org.name, `Confirmed physical receipt of food allocation ${req.id}`);
+  const handleConfirmReceipt = async (req: FoodRequest) => {
+    if (!req.pickupCode) {
+      alert('The pickup code is unavailable. Refresh requests and try again.');
+      return;
+    }
 
-    // Fire celebration confetti!
-    confetti({
-      particleCount: 80,
-      spread: 70,
-      origin: { y: 0.6 }
-    });
+    setRequestActionId(req.id);
+    try {
+      await confirmCollection(req.id, req.pickupCode);
+      const refreshed = await onReload();
+      if (!refreshed) return;
+      addLog(org.name, `Confirmed physical receipt of food allocation ${req.id}`);
 
-    alert('Food collection digitally confirmed and sealed! Meals are now routed for community distribution.');
+      confetti({
+        particleCount: 80,
+        spread: 70,
+        origin: { y: 0.6 }
+      });
+
+      alert('Food collection digitally confirmed and sealed! Meals are now routed for community distribution.');
+    } catch (error) {
+      alert(getErrorMessage(error));
+    } finally {
+      setRequestActionId(null);
+    }
   };
 
   const activeListings = listings.filter(l => {
@@ -2063,14 +2236,19 @@ function CharityView({
                       </span>
                     </td>
                     <td className="text-end">
-                      {req.status === 'Handed Over' && (
-                        <button onClick={() => handleConfirmReceipt(req)} className="btn btn-sm btn-success shadow-sm">
-                          <CheckCircle2 size={13} className="me-1 inline" /> Confirm Food Received
+                      {canConfirmReceipt(req) && (
+                        <button
+                          onClick={() => handleConfirmReceipt(req)}
+                          disabled={requestActionId === req.id}
+                          className="btn btn-sm btn-success shadow-sm"
+                        >
+                          <CheckCircle2 size={13} className="me-1 inline" />
+                          {requestActionId === req.id ? 'Confirming...' : 'Confirm Received'}
                         </button>
                       )}
                       {req.status === 'Approved' && (
                         <span className="text-primary fw-semibold" style={{ fontSize: '0.8rem' }}>
-                          <Truck size={13} className="me-1 inline" /> Vehicle In Transit
+                          <Truck size={13} className="me-1 inline" /> Awaiting Kitchen Dispatch
                         </span>
                       )}
                       {req.status === 'Pending' && (
@@ -2180,31 +2358,28 @@ function AdminView({
   onReload: () => Promise<boolean>;
 }) {
   const [statusActionId, setStatusActionId] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
 
-  const handleVerifyOrg = async (orgId: string) => {
+  const handleStatusChange = async (
+    orgId: string,
+    status: Organization['status'],
+    action: string
+  ) => {
     setStatusActionId(orgId);
+    setStatusMessage(null);
+    setStatusError(null);
     try {
-      await updateOrganizationStatus(orgId, 'Verified');
+      await updateOrganizationStatus(orgId, status);
       const refreshed = await onReload();
-      if (!refreshed) return;
-      addLog('Platform Admin', `Approved and verified organization ID: ${orgId}`);
-      alert(`Organization ${orgId} verified successfully.`);
+      if (!refreshed) {
+        setStatusError('The status was saved, but the organization list could not be refreshed. Use Refresh Data to confirm.');
+        return;
+      }
+      addLog('Platform Admin', `${action} organization ID: ${orgId}`);
+      setStatusMessage(`Organization ${orgId} ${action}.`);
     } catch (error) {
-      alert(getErrorMessage(error));
-    } finally {
-      setStatusActionId(null);
-    }
-  };
-
-  const handleSuspendOrg = async (orgId: string) => {
-    setStatusActionId(orgId);
-    try {
-      await updateOrganizationStatus(orgId, 'Suspended');
-      const refreshed = await onReload();
-      if (!refreshed) return;
-      addLog('Platform Admin', `Suspended credentials for organization ID: ${orgId}`);
-    } catch (error) {
-      alert(getErrorMessage(error));
+      setStatusError(getErrorMessage(error));
     } finally {
       setStatusActionId(null);
     }
@@ -2254,6 +2429,10 @@ function AdminView({
             Verify institutional registration documents, audit NGO legal certificates, and grant redistribution access.
           </p>
 
+          {statusMessage && <div className="alert alert-success py-2" role="status">{statusMessage}</div>}
+          {statusError && <div className="alert alert-danger py-2" role="alert">{statusError}</div>}
+          {statusActionId && <div className="alert alert-info py-2" role="status">Updating organization status…</div>}
+
           <div className="table-responsive">
             <table className="table table-hover align-middle" style={{ fontSize: '0.85rem' }}>
               <thead className="table-light">
@@ -2277,7 +2456,9 @@ function AdminView({
                     <td className="fw-semibold text-muted">{o.id}</td>
                     <td>
                       <span className="fw-bold text-dark d-block">{o.name}</span>
-                      <small className="text-muted">{o.email} | {o.contactPerson}</small>
+                      <small className="text-muted">
+                        {o.email} | {o.contactPerson}{o.phone ? ` | ${o.phone}` : ''}
+                      </small>
                     </td>
                     <td><span className="badge bg-light text-dark border">{o.type}</span></td>
                     <td>{o.location}</td>
@@ -2291,17 +2472,38 @@ function AdminView({
                     </td>
                     <td className="text-end">
                       {o.status === 'Pending Verification' && (
-                        <button onClick={() => handleVerifyOrg(o.id)} className="btn btn-sm btn-success">
+                        <button
+                          onClick={() => void handleStatusChange(o.id, 'Verified', 'approved and verified')}
+                          className="btn btn-sm btn-success me-1"
+                          disabled={statusActionId !== null}
+                        >
                           <Check size={13} className="me-1 inline" /> Approve & Verify
                         </button>
                       )}
+                      {o.status === 'Pending Verification' && (
+                        <button
+                          onClick={() => void handleStatusChange(o.id, 'Rejected', 'rejected')}
+                          className="btn btn-sm btn-outline-danger"
+                          disabled={statusActionId !== null}
+                        >
+                          <XCircle size={13} className="me-1 inline" /> Reject
+                        </button>
+                      )}
                       {o.status === 'Verified' && (
-                        <button onClick={() => handleSuspendOrg(o.id)} className="btn btn-sm btn-outline-danger">
+                        <button
+                          onClick={() => void handleStatusChange(o.id, 'Suspended', 'suspended')}
+                          className="btn btn-sm btn-outline-danger"
+                          disabled={statusActionId !== null}
+                        >
                           Suspend
                         </button>
                       )}
                       {o.status === 'Suspended' && (
-                        <button onClick={() => handleVerifyOrg(o.id)} className="btn btn-sm btn-outline-success">
+                        <button
+                          onClick={() => void handleStatusChange(o.id, 'Verified', 'reactivated')}
+                          className="btn btn-sm btn-outline-success"
+                          disabled={statusActionId !== null}
+                        >
                           Reactivate
                         </button>
                       )}
@@ -2480,7 +2682,44 @@ function SustainabilityReport({ requests = [] }: { requests: FoodRequest[]; inve
 /* ==========================================================================
    PUBLIC LANDING PAGE COMPONENT
    ========================================================================== */
-function PublicLandingPage({ onSelectRole }: { onSelectRole: (role: string) => void }) {
+function PublicLandingPage({
+  onLogin,
+  onRegister,
+  onClearFeedback,
+  submitting,
+  error,
+  registrationMessage,
+}: {
+  onLogin: (email: string, password: string) => Promise<void>;
+  onRegister: (payload: RegistrationPayload) => Promise<void>;
+  onClearFeedback: () => void;
+  submitting: boolean;
+  error: string | null;
+  registrationMessage: string | null;
+}) {
+  const [authMode, setAuthMode] = useState<'login' | 'register' | null>(null);
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [registration, setRegistration] = useState<RegistrationPayload>({
+    name: '',
+    email: '',
+    password: '',
+    organization_name: '',
+    organization_type: 'PROCESSING_UNIT',
+    location: '',
+    contact_person: '',
+    phone: '',
+  });
+
+  const selectAuthMode = (mode: 'login' | 'register') => {
+    onClearFeedback();
+    setAuthMode(mode);
+  };
+
+  const updateRegistration = (field: keyof RegistrationPayload, value: string) => {
+    setRegistration(current => ({ ...current, [field]: value }));
+  };
+
   return (
     <div style={{ backgroundColor: THEME.bg }}>
       {/* HERO SECTION */}
@@ -2498,20 +2737,122 @@ function PublicLandingPage({ onSelectRole }: { onSelectRole: (role: string) => v
 
           <div className="d-flex justify-content-center gap-3 flex-wrap">
             <button
-              onClick={() => onSelectRole('UNIT')}
+              onClick={() => selectAuthMode('login')}
               className="btn btn-lg text-white px-4 py-2 fw-semibold shadow-sm"
               style={{ backgroundColor: THEME.primary }}
             >
-              Sign In to Kitchen Portal <ArrowRight size={18} className="ms-1 inline" />
+              Sign In <ArrowRight size={18} className="ms-1 inline" />
             </button>
             <button
-              onClick={() => onSelectRole('NGO')}
+              onClick={() => selectAuthMode('register')}
               className="btn btn-lg btn-outline-success px-4 py-2 fw-semibold"
               style={{ borderColor: THEME.primary, color: THEME.primary }}
             >
-              Verified NGO Access
+              Register Your Organization
             </button>
           </div>
+
+          {authMode && (
+            <div className="card border-0 shadow-sm rounded-4 p-4 mt-4 text-start" style={{ maxWidth: '620px', margin: '0 auto' }}>
+              <div className="d-flex justify-content-between align-items-center mb-3">
+                <h5 className="fw-bold mb-0" style={{ color: THEME.primary }}>
+                  {authMode === 'login' ? 'Sign in to FoodWise AI' : 'Register your organization'}
+                </h5>
+                <button type="button" className="btn-close" aria-label="Close" onClick={() => setAuthMode(null)} />
+              </div>
+
+              {error && <div className="alert alert-danger py-2" role="alert">{error}</div>}
+              {registrationMessage && (
+                <div className="alert alert-success py-2" role="status">
+                  {registrationMessage}
+                </div>
+              )}
+
+              {authMode === 'login' ? (
+                <form onSubmit={event => {
+                  event.preventDefault();
+                  void onLogin(email, password);
+                }}>
+                  <div className="mb-3">
+                    <label className="form-label fw-semibold" htmlFor="login-email">Email</label>
+                    <input
+                      id="login-email"
+                      className="form-control"
+                      type="email"
+                      autoComplete="email"
+                      value={email}
+                      onChange={event => setEmail(event.target.value)}
+                      required
+                    />
+                  </div>
+                  <div className="mb-3">
+                    <label className="form-label fw-semibold" htmlFor="login-password">Password</label>
+                    <input
+                      id="login-password"
+                      className="form-control"
+                      type="password"
+                      autoComplete="current-password"
+                      value={password}
+                      onChange={event => setPassword(event.target.value)}
+                      required
+                    />
+                  </div>
+                  <button className="btn text-white w-100" style={{ backgroundColor: THEME.primary }} disabled={submitting}>
+                    {submitting ? 'Signing in…' : 'Sign In'}
+                  </button>
+                </form>
+              ) : (
+                <form onSubmit={event => {
+                  event.preventDefault();
+                  void onRegister(registration);
+                }}>
+                  <div className="row g-3">
+                    <div className="col-md-6">
+                      <label className="form-label fw-semibold" htmlFor="register-name">Your name</label>
+                      <input id="register-name" className="form-control" value={registration.name} onChange={event => updateRegistration('name', event.target.value)} autoComplete="name" required />
+                    </div>
+                    <div className="col-md-6">
+                      <label className="form-label fw-semibold" htmlFor="register-email">Email</label>
+                      <input id="register-email" className="form-control" type="email" value={registration.email} onChange={event => updateRegistration('email', event.target.value)} autoComplete="email" required />
+                    </div>
+                    <div className="col-md-6">
+                      <label className="form-label fw-semibold" htmlFor="register-password">Password</label>
+                      <input id="register-password" className="form-control" type="password" value={registration.password} onChange={event => updateRegistration('password', event.target.value)} autoComplete="new-password" minLength={8} required />
+                    </div>
+                    <div className="col-md-6">
+                      <label className="form-label fw-semibold" htmlFor="register-organization">Organization name</label>
+                      <input id="register-organization" className="form-control" value={registration.organization_name} onChange={event => updateRegistration('organization_name', event.target.value)} required />
+                    </div>
+                    <div className="col-md-6">
+                      <label className="form-label fw-semibold" htmlFor="register-type">Organization type</label>
+                      <select id="register-type" className="form-select" value={registration.organization_type} onChange={event => updateRegistration('organization_type', event.target.value as RegistrationPayload['organization_type'])}>
+                        <option value="PROCESSING_UNIT">Processing Unit / Kitchen</option>
+                        <option value="NGO">NGO</option>
+                      </select>
+                    </div>
+                    <div className="col-md-6">
+                      <label className="form-label fw-semibold" htmlFor="register-location">Location</label>
+                      <input id="register-location" className="form-control" value={registration.location} onChange={event => updateRegistration('location', event.target.value)} />
+                    </div>
+                    <div className="col-md-6">
+                      <label className="form-label fw-semibold" htmlFor="register-contact">Contact person</label>
+                      <input id="register-contact" className="form-control" value={registration.contact_person} onChange={event => updateRegistration('contact_person', event.target.value)} />
+                    </div>
+                    <div className="col-md-6">
+                      <label className="form-label fw-semibold" htmlFor="register-phone">Phone</label>
+                      <input id="register-phone" className="form-control" type="tel" value={registration.phone} onChange={event => updateRegistration('phone', event.target.value)} autoComplete="tel" />
+                    </div>
+                  </div>
+                  <button className="btn text-white w-100 mt-3" style={{ backgroundColor: THEME.primary }} disabled={submitting}>
+                    {submitting ? 'Submitting registration…' : 'Submit Registration'}
+                  </button>
+                  <p className="text-muted small mb-0 mt-2">
+                    Dashboard access is available after your organization is verified. Registration does not sign you in.
+                  </p>
+                </form>
+              )}
+            </div>
+          )}
 
           <div className="mt-4 pt-2 d-flex justify-content-center gap-3 text-muted small flex-wrap">
             <span><CheckCircle2 size={14} className="text-success inline me-1" /> FSSAI Compliance Filter</span>
@@ -2599,20 +2940,51 @@ function PublicLandingPage({ onSelectRole }: { onSelectRole: (role: string) => v
 /* ==========================================================================
    UNVERIFIED RESTRICTED ACCESS SCREEN
    ========================================================================== */
-function UnverifiedScreen({ onLogout, org }: { onLogout: () => void; org: any }) {
+function UnverifiedScreen({
+  onLogout,
+  org,
+  statusKnown,
+}: {
+  onLogout: () => void;
+  org: Organization | null;
+  statusKnown: boolean;
+}) {
+  const suspended = org?.status === 'Suspended';
+  const rejected = org?.status === 'Rejected';
+  const statusUnavailable = !statusKnown;
   return (
     <div className="container py-5 text-center" style={{ maxWidth: '600px' }}>
       <div className="card border-0 shadow-sm p-4 rounded-4 bg-white mt-5">
         <div className="mx-auto mb-3 text-warning">
           <AlertTriangle size={48} />
         </div>
-        <h4 className="fw-bold text-dark mb-2">Verification In Progress</h4>
+        <h4 className="fw-bold text-dark mb-2">
+          {suspended
+            ? 'Organization Suspended'
+            : rejected
+              ? 'Organization Registration Rejected'
+              : statusUnavailable
+                ? 'Organization Status Unavailable'
+                : 'Verification In Progress'}
+        </h4>
         <p className="text-muted" style={{ fontSize: '0.9rem' }}>
-          Welcome, <strong>{org?.name || 'Applicant NGO'}</strong>. Your legal NGO certificates and thermal transit capacity are currently under review by the platform administrator.
+          {suspended
+            ? <>Access for <strong>{org?.name}</strong> is suspended. Contact the platform administrator for assistance.</>
+            : rejected
+              ? <>The registration for <strong>{org?.name}</strong> was rejected. Contact the platform administrator for assistance.</>
+              : statusUnavailable
+                ? <>We could not confirm the verification status for <strong>{org?.name || 'your organization'}</strong>. Dashboard access is restricted until the account status can be confirmed.</>
+                : <>Welcome, <strong>{org?.name || 'your organization'}</strong>. Your registration is awaiting verification by the platform administrator.</>}
         </p>
 
         <div className="alert alert-warning py-2 text-start" style={{ fontSize: '0.8rem' }}>
-          <strong>Access Restriction:</strong> In accordance with food safety regulations, surplus kitchen batches and pickup locations are hidden until verification is approved.
+          <strong>Access Restriction:</strong> {suspended
+            ? 'Suspended organizations cannot access the protected dashboard.'
+            : rejected
+              ? 'Rejected organizations cannot access protected platform features.'
+            : statusUnavailable
+              ? 'Protected dashboard features remain unavailable until verification status is confirmed.'
+              : 'In accordance with food safety regulations, surplus food and pickup locations are hidden until verification is approved.'}
         </div>
 
         <div className="d-flex justify-content-center gap-2 mt-3">
@@ -2700,36 +3072,36 @@ function QrPassModal({ request, onClose }: { request: FoodRequest; onClose: () =
    AI COPILOT MODAL
    ========================================================================== */
 function FoodWiseCopilotModal({ onClose, role }: { onClose: () => void; role: string }) {
+  const roleFocus = role === 'UNIT'
+    ? 'portion adjustments, surplus preservation, or kitchen operations'
+    : role === 'NGO'
+      ? 'verified food listings, request tracking, or distribution planning'
+      : 'organization verification, platform statistics, or distribution activity';
   const [messages, setMessages] = useState<Array<{ sender: 'ai' | 'user'; text: string }>>([
     {
       sender: 'ai',
-      text: `Hello! I am your FoodWise AI Assistant. How can I assist you with ${role === 'UNIT' ? 'portion adjustments, surplus preservation, or FSSAI safety rules' : 'shelter distribution, storage logistics, or meal allocations'}?`
+      text: `Hello! I am your FoodWise AI Assistant. How can I help with ${roleFocus}?`
     }
   ]);
   const [input, setInput] = useState('');
   const [thinking, setThinking] = useState(false);
 
-  const quickPrompts = [
-    'How do I maintain hot holding above 63°C during transit?',
-    'Tips to repurpose 50 kg surplus rice safely?',
-    'What are the mandatory FSSAI food donation rules?'
-  ];
-
-const handleSend = async (textToSend?: string) => {
-  const q = textToSend || input;
-  if (!q.trim() || thinking) return;
-  setMessages(prev => [...prev, { sender: 'user', text: q }]);
-  if (!textToSend) setInput('');
-  setThinking(true);
-  try {
-    const reply = await askCopilot(q, role);
-    setMessages(prev => [...prev, { sender: 'ai', text: reply }]);
-  } catch (error) {
-    setMessages(prev => [...prev, { sender: 'ai', text: `Sorry, I couldn't get an answer: ${getErrorMessage(error)}` }]);
-  } finally {
-    setThinking(false);
-  }
-};
+  const handleSend = async (textToSend?: string) => {
+    const q = (textToSend ?? input).trim();
+    if (!q || thinking) return;
+    const history: CopilotTurn[] = toCopilotHistory(messages);
+    setMessages(prev => [...prev, { sender: 'user', text: q }]);
+    if (!textToSend) setInput('');
+    setThinking(true);
+    try {
+      const reply = await askCopilot(q, history);
+      setMessages(prev => [...prev, { sender: 'ai', text: reply }]);
+    } catch (error) {
+      setMessages(prev => [...prev, { sender: 'ai', text: `Sorry, I couldn't get an answer: ${getErrorMessage(error)}` }]);
+    } finally {
+      setThinking(false);
+    }
+  };
 
   return (
     <div className="modal show d-block fade-in-backdrop" style={{ backgroundColor: 'rgba(0,0,0,0.5)', zIndex: 1080 }}>
@@ -2752,20 +3124,28 @@ const handleSend = async (textToSend?: string) => {
                   className={`p-2 rounded-3 ${m.sender === 'user' ? 'text-white' : 'bg-light border text-dark'}`}
                   style={{
                     backgroundColor: m.sender === 'user' ? THEME.primary : '#F8FAF6',
-                    maxWidth: '85%'
+                    maxWidth: '85%',
+                    whiteSpace: 'pre-wrap',
+                    lineHeight: 1.5
                   }}
                 >
                   {m.text}
                 </div>
               </div>
             ))}
+            {thinking && (
+              <div className="text-muted small" role="status" aria-live="polite">
+                FoodWise Copilot is thinking...
+              </div>
+            )}
           </div>
 
           <div className="px-3 pb-2 d-flex gap-1 flex-wrap">
-            {quickPrompts.map((p, i) => (
+            {COPILOT_QUICK_PROMPTS.map((p, i) => (
               <button
                 key={i}
                 onClick={() => handleSend(p)}
+                disabled={thinking}
                 className="btn btn-sm btn-light border text-truncate text-muted py-0"
                 style={{ fontSize: '0.72rem', maxWidth: '100%' }}
               >
@@ -2779,12 +3159,14 @@ const handleSend = async (textToSend?: string) => {
               <input
                 type="text"
                 className="form-control form-control-sm"
-                placeholder="Ask food safety, portioning or logistics advice..."
+                placeholder="Ask a food, distribution or FoodWise question..."
+                maxLength={2000}
                 value={input}
+                disabled={thinking}
                 onChange={(e) => setInput(e.target.value)}
               />
-              <button type="submit" disabled={thinking} className="btn btn-sm text-white" style={{ backgroundColor: THEME.primary }}>
-                <Send size={14} />
+              <button type="submit" disabled={thinking || !input.trim()} className="btn btn-sm text-white" style={{ backgroundColor: THEME.primary }}>
+                {thinking ? '...' : <Send size={14} />}
               </button>
             </form>
           </div>

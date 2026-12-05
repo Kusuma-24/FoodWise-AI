@@ -26,6 +26,52 @@ export class ApiError extends Error {
   }
 }
 
+export interface AuthenticatedUser {
+  user_id: number;
+  organization_id: number | null;
+  name: string;
+  email: string;
+  role: string;
+  organization_status: string | null;
+}
+
+export interface LoginResponse {
+  message: string;
+  token: string;
+  user: AuthenticatedUser;
+}
+
+export type OrganizationType = 'PROCESSING_UNIT' | 'NGO';
+
+export interface RegistrationPayload {
+  name: string;
+  email: string;
+  password: string;
+  organization_name: string;
+  organization_type: OrganizationType;
+  location: string;
+  contact_person: string;
+  phone: string;
+}
+
+export interface RegistrationResponse {
+  message: string;
+  user: AuthenticatedUser;
+}
+
+export interface CurrentUser {
+  user_id: number;
+  organization_id: number | null;
+  role: string;
+  organization_status: string | null;
+}
+
+const AUTH_TOKEN_KEY = 'foodwise_token';
+
+export function getAuthToken(): string | null {
+  return typeof localStorage === 'undefined' ? null : localStorage.getItem(AUTH_TOKEN_KEY);
+}
+
 export function getErrorMessage(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
   return 'Request failed';
@@ -40,12 +86,15 @@ function apiBaseUrl(): string {
 }
 
 async function request(path: string, init?: RequestInit): Promise<unknown> {
+  const token = getAuthToken();
+  const isPublicAuthRequest = path === '/api/auth/login' || path === '/api/auth/register';
   const response = await fetch(`${apiBaseUrl()}${path}`, {
     ...init,
     headers: {
       Accept: 'application/json',
       ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
       ...init?.headers,
+      ...(token && !isPublicAuthRequest ? { Authorization: `Bearer ${token}` } : {}),
     },
   });
 
@@ -64,6 +113,31 @@ async function request(path: string, init?: RequestInit): Promise<unknown> {
   }
 
   return payload;
+}
+
+export async function login(email: string, password: string): Promise<AuthenticatedUser> {
+  const payload = (await request('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ email, password }),
+  })) as LoginResponse;
+  if (typeof localStorage !== 'undefined') localStorage.setItem(AUTH_TOKEN_KEY, payload.token);
+  return payload.user;
+}
+
+export async function register(payload: RegistrationPayload): Promise<RegistrationResponse> {
+  return (await request('/api/auth/register', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })) as RegistrationResponse;
+}
+
+export async function getCurrentUser(): Promise<CurrentUser> {
+  const payload = (await request('/api/auth/me')) as { user: CurrentUser };
+  return payload.user;
+}
+
+export function logout(): void {
+  if (typeof localStorage !== 'undefined') localStorage.removeItem(AUTH_TOKEN_KEY);
 }
 
 export async function getOrganizations(): Promise<Organization[]> {
@@ -127,10 +201,22 @@ export async function updateRequestStatus(id: string, status: 'Approved' | 'Reje
   });
 }
 
-export async function askCopilot(message: string, role: string): Promise<string> {
+export async function confirmCollection(id: string, pickupCode: string): Promise<void> {
+  await request(`/api/requests/${encodeURIComponent(id)}/confirm-collection`, {
+    method: 'PATCH',
+    body: JSON.stringify({ pickup_code: pickupCode }),
+  });
+}
+
+export interface CopilotTurn {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+export async function askCopilot(message: string, history: CopilotTurn[] = []): Promise<string> {
   const payload = await request('/api/ai/copilot', {
     method: 'POST',
-    body: JSON.stringify({ message, role }),
+    body: JSON.stringify({ message, history }),
   });
   const reply = (payload as { reply?: unknown } | null)?.reply;
   if (typeof reply !== 'string' || !reply.trim()) throw new Error('The assistant returned an empty reply.');

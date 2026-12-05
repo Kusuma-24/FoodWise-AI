@@ -67,6 +67,7 @@ const ORG_STATUS: Record<string, Organization['status']> = {
   PENDING: 'Pending Verification',
   VERIFIED: 'Verified',
   SUSPENDED: 'Suspended',
+  REJECTED: 'Rejected',
 };
 const LISTING_STATUS: Record<string, Listing['status']> = {
   ACTIVE: 'Active',
@@ -165,7 +166,8 @@ export function toOrganizationBody(org: Omit<Organization, 'id'>): Record<string
 export function toOrganizationStatusBody(status: Organization['status']): Record<string, unknown> {
   if (status === 'Verified') return { status: 'VERIFIED' };
   if (status === 'Suspended') return { status: 'SUSPENDED' };
-  throw new Error('The backend can only set an organization to Verified or Suspended.');
+  if (status === 'Rejected') return { status: 'REJECTED' };
+  throw new Error('Pending verification is not a valid organization status update.');
 }
 
 /* -------------------------------- inventory -------------------------------- */
@@ -313,7 +315,6 @@ export function mapRequest(raw: unknown, index: InventoryIndex): FoodRequest {
     submittedAt: str(r.created_at),
     requestedPickupTime: toLocalInput(r.pickup_time),
     status: mapRequestStatus(r),
-    // Needs `r.pickup_code` in the SELECT of GET /api/requests (backend change).
     pickupCode: str(r.pickup_code) || null,
     confirmedByUnit: bool(r.confirmed_by_unit),
     confirmedByCharity: bool(r.confirmed_by_charity),
@@ -323,6 +324,10 @@ export function mapRequest(raw: unknown, index: InventoryIndex): FoodRequest {
 export function mapRequestList(payload: unknown, inventoryPayload: unknown): FoodRequest[] {
   const index = buildInventoryIndex(inventoryPayload);
   return readList(payload, 'requests').map(item => mapRequest(item, index));
+}
+
+export function canConfirmReceipt(request: FoodRequest): boolean {
+  return request.status === 'Handed Over' && !request.confirmedByCharity;
 }
 
 export function toRequestBody(draft: RequestDraft): Record<string, unknown> {

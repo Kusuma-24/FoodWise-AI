@@ -82,7 +82,8 @@ export const authenticateToken = async (req, res, next) => {
         req.user = {
             user_id: user.user_id,
             organization_id: user.organization_id,
-            role: user.role
+            role: user.role,
+            organization_status: user.organization_status
         };
 
         next();
@@ -103,6 +104,18 @@ export const authenticateToken = async (req, res, next) => {
             message: "Authentication verification failed"
         });
     }
+};
+
+export const requireVerifiedOrganization = (req, res, next) => {
+    if (req.user?.role === "ADMIN" || req.user?.organization_status === "VERIFIED") {
+        return next();
+    }
+
+    const message = req.user?.organization_status === "PENDING"
+        ? "Your organization is pending verification"
+        : "Your organization is not approved to access this resource";
+
+    return res.status(403).json({ message });
 };
 
 export const authorizeRoles = (...roles) => {
