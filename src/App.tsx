@@ -52,6 +52,7 @@ import {
   getRequests,
   updateOrganizationStatus,
   updateRequestStatus,
+  addCopilot
 } from './services/api';
 
 /* ==========================================================================
@@ -2706,6 +2707,7 @@ function FoodWiseCopilotModal({ onClose, role }: { onClose: () => void; role: st
     }
   ]);
   const [input, setInput] = useState('');
+  const [thinking, setThinking] = useState(false);
 
   const quickPrompts = [
     'How do I maintain hot holding above 63°C during transit?',
@@ -2713,28 +2715,21 @@ function FoodWiseCopilotModal({ onClose, role }: { onClose: () => void; role: st
     'What are the mandatory FSSAI food donation rules?'
   ];
 
-  const handleSend = (textToSend?: string) => {
-    const q = textToSend || input;
-    if (!q.trim()) return;
-
-    setMessages(prev => [...prev, { sender: 'user', text: q }]);
-    if (!textToSend) setInput('');
-
-    setTimeout(() => {
-      let reply = '';
-      const lower = q.toLowerCase();
-      if (lower.includes('63') || lower.includes('hot') || lower.includes('transit') || lower.includes('temp')) {
-        reply = 'Under FSSAI guidelines, hot cooked meals must be transferred in pre-heated insulated carriers maintaining temperatures above 63°C. Transit time should not exceed 2 hours from kitchen dispatch to shelter consumption.';
-      } else if (lower.includes('rice') || lower.includes('repurpose') || lower.includes('leftover')) {
-        reply = 'Surplus cooked basmati rice can be rapidly chilled below 5°C within 90 minutes. It can be safely incorporated into vegetable fried rice or khichdi batches if reheated once to core temperature >75°C.';
-      } else if (lower.includes('fssai') || lower.includes('rule') || lower.includes('law') || lower.includes('legal')) {
-        reply = 'The Food Safety and Standards (Recovery and Distribution of Surplus Food) Regulations 2019 protect bona fide food donors. Key requirements: (1) Items must remain within use-by dates, (2) recipient NGOs must possess valid registration, (3) Cold chain compliance must be maintained.';
-      } else {
-        reply = `For ${role === 'UNIT' ? 'kitchen operations' : 'food rescue'}, FoodWise AI recommends checking dispatch windows, adhering to clean thermal container transport, and ensuring both parties sign the digital gate log.`;
-      }
-      setMessages(prev => [...prev, { sender: 'ai', text: reply }]);
-    }, 400);
-  };
+const handleSend = async (textToSend?: string) => {
+  const q = textToSend || input;
+  if (!q.trim() || thinking) return;
+  setMessages(prev => [...prev, { sender: 'user', text: q }]);
+  if (!textToSend) setInput('');
+  setThinking(true);
+  try {
+    const reply = await askCopilot(q, role);
+    setMessages(prev => [...prev, { sender: 'ai', text: reply }]);
+  } catch (error) {
+    setMessages(prev => [...prev, { sender: 'ai', text: `Sorry, I couldn't get an answer: ${getErrorMessage(error)}` }]);
+  } finally {
+    setThinking(false);
+  }
+};
 
   return (
     <div className="modal show d-block fade-in-backdrop" style={{ backgroundColor: 'rgba(0,0,0,0.5)', zIndex: 1080 }}>
@@ -2788,7 +2783,7 @@ function FoodWiseCopilotModal({ onClose, role }: { onClose: () => void; role: st
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
               />
-              <button type="submit" className="btn btn-sm text-white" style={{ backgroundColor: THEME.primary }}>
+              <button type="submit" disabled={thinking} className="btn btn-sm text-white" style={{ backgroundColor: THEME.primary }}>
                 <Send size={14} />
               </button>
             </form>

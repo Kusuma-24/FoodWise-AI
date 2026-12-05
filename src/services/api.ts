@@ -126,3 +126,13 @@ export async function updateRequestStatus(id: string, status: 'Approved' | 'Reje
     body: JSON.stringify(toRequestStatusBody(status)),
   });
 }
+
+export async function askCopilot(message: string, role: string): Promise<string> {
+  const payload = await request('/api/ai/copilot', {
+    method: 'POST',
+    body: JSON.stringify({ message, role }),
+  });
+  const reply = (payload as { reply?: unknown } | null)?.reply;
+  if (typeof reply !== 'string' || !reply.trim()) throw new Error('The assistant returned an empty reply.');
+  return reply;
+}
