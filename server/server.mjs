@@ -1,6 +1,5 @@
 import "dotenv/config";
 import express from "express";
-
 import db from "./config/db.mjs";
 
 import organizationsRoutes from "./routes/organizations.routes.mjs";
@@ -11,6 +10,7 @@ import notificationsRoutes from "./routes/notifications.routes.mjs";
 import authRoutes from "./routes/auth.routes.mjs";
 
 import { authenticateToken } from "./middleware/auth.middleware.mjs";
+import aiRoutes from "../ai-module/routes/ai.routes.mjs";
 
 const app = express();
 
@@ -29,7 +29,6 @@ app.get("/api/health", async (req, res) => {
             database: "connected",
             application: "FoodWise AI"
         });
-
     } catch (error) {
         console.error("Health check error:", error.message);
 
@@ -46,6 +45,9 @@ app.use("/api/inventory", authenticateToken, inventoryRoutes);
 app.use("/api/listings", authenticateToken, listingsRoutes);
 app.use("/api/requests", authenticateToken, requestsRoutes);
 app.use("/api/notifications", authenticateToken, notificationsRoutes);
+
+// Protected AI routes
+app.use("/api/ai", authenticateToken, aiRoutes);
 
 const PORT = process.env.PORT || 5000;
 
